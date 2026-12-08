@@ -207,3 +207,13 @@ commands.allow = ["honey_list_workflows"]
 identifier = "allow-honey-get-workflow-detail"
 description = "Allows reading full workflow snapshot metadata and ordered steps."
 commands.allow = ["honey_get_workflow_detail"]
+
+[[permission]]
+identifier = "allow-honey-replay-workflow"
+description = "Allows running a solidified workflow deterministically via Rust and streaming progress events."
+commands.allow = ["honey_replay_workflow"]
+
+[[permission]]
+identifier = "allow-honey-cancel-replay"
+description = "Allows cancelling an active workflow replay run and unlocking the target region cleanly."
+commands.allow = ["honey_cancel_replay"]

@@ -14,6 +14,7 @@ pub mod harness;
 pub mod hybrid_search;
 pub mod region;
 pub mod region_picker;
+pub mod replay_engine;
 pub mod sidecar;
 pub mod software_scan;
 pub mod uia_crawler;
@@ -50,6 +51,11 @@ use region_picker::{
     close_region_picker_window, compute_region_lock, inspect_region_uia_via_gateway,
     open_region_picker_window, platform as region_platform,
 };
+use replay_engine::{
+    execute_solidified_workflow, ReplayEventKind, ReplayManager, ReplayOptions,
+    ReplayProgressEvent, ReplayRunId, ReplayRuntimeContext, ReplayEventSink,
+    TauriReplayEventSink,
+};
 use sidecar::{SidecarHealthReport, SidecarManager, SidecarResolveInput};
 use software_scan::{scan_installed_software, InstalledSoftwareCandidate, NoopCuaAppDiscovery};
 use workflow_graph::{WorkflowSnapshot, WorkflowStep, WorkflowSummary};
@@ -84,6 +90,7 @@ pub struct HoneyState {
     modal_checker: Arc<dyn ModalCheckPort>,
     bridge_executor: Arc<dyn EcosystemBridgePort>,
     workflows: WorkflowRepo,
+    replay: ReplayManager,
 }
 
 impl HoneyState {
@@ -104,6 +111,7 @@ impl HoneyState {
         let embedder = FastEmbedder::arc(&honey_dir);
         let web_fetcher = AdapterWebFetcher::arc();
         let workflows = WorkflowRepo::new(db.clone(), Arc::clone(&clock));
+        let replay = ReplayManager::new();
         Ok(Self {
             data_dir: honey_dir,
             clock,
@@ -122,6 +130,7 @@ impl HoneyState {
             modal_checker: Win32ModalCheck::arc(),
             bridge_executor: ProcessEcosystemBridgeExecutor::arc(),
             workflows,
+            replay,
         })
     }
 
@@ -135,6 +144,7 @@ impl HoneyState {
         let embedder = FastEmbedder::arc(&honey_dir);
         let web_fetcher = AdapterWebFetcher::arc();
         let workflows = WorkflowRepo::new(db.clone(), Arc::clone(&clock));
+        let replay = ReplayManager::new();
         Ok(Self {
             data_dir: honey_dir,
             clock,
@@ -153,6 +163,7 @@ impl HoneyState {
             modal_checker: Win32ModalCheck::arc(),
             bridge_executor: ProcessEcosystemBridgeExecutor::arc(),
             workflows,
+            replay,
         })
     }
 
@@ -264,6 +275,10 @@ impl HoneyState {
 
     pub fn workflows(&self) -> &WorkflowRepo {
         &self.workflows
+    }
+
+    pub fn replay(&self) -> &ReplayManager {
+        &self.replay
     }
 
     pub fn foundation_info(&self) -> HoneyFoundationInfo {
@@ -697,6 +712,124 @@ pub async fn honey_get_workflow_detail(
         .map_err(|err| HoneyError::Internal(format!("get workflow detail worker failed: {err}")))?
 }
 
+/// Runs a `solidified` workflow deterministically (0 LLM calls) under M2 region bounds
+/// and streams step progress updates via Tauri Event `honey://replay-progress`.
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_replay_workflow<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, HoneyState>,
+    workflow_id: String,
+    opts: ReplayOptions,
+) -> HoneyResult<ReplayRunId> {
+    let workflows = state.workflows().clone();
+    let wid = workflow_id.clone();
+    let solidified = tokio::task::spawn_blocking(move || workflows.load_solidified_workflow(&wid))
+        .await
+        .map_err(|err| HoneyError::Internal(format!("load solidified workflow failed: {err}")))??;
+
+    let snapshot = solidified.snapshot();
+    let total_steps = u32::try_from(solidified.ordered_steps().len()).unwrap_or(u32::MAX);
+    let revision = snapshot.revision;
+    let resolved_workflow_id = snapshot.id.clone();
+    let run_id = uuid::Uuid::new_v4().to_string();
+
+    {
+        let session = RegionSession::new().lock(solidified.region_lock().clone())?;
+        let mut guard = state.active_region_slot().lock().map_err(|err| {
+            HoneyError::Internal(format!("active region lock mutex poisoned: {err}"))
+        })?;
+        *guard = Some(session);
+    }
+
+    let cancel_flag = state.replay().register_run(&run_id, &resolved_workflow_id)?;
+    let honey = state.inner().clone();
+    let run_id_bg = run_id.clone();
+    let wid_bg = resolved_workflow_id.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let sink = TauriReplayEventSink::new(app);
+        let gateway = match honey.ensure_cua_gateway() {
+            Ok(gw) => gw,
+            Err(err) => {
+                sink.emit(ReplayProgressEvent {
+                    run_id: run_id_bg.clone(),
+                    workflow_id: wid_bg,
+                    step_id: None,
+                    step_index: None,
+                    total_steps,
+                    event_kind: ReplayEventKind::Failed,
+                    message: format!("failed to initialize cua-driver sidecar: {err}"),
+                    before_screenshot: None,
+                    after_screenshot: None,
+                    recovery_options: Vec::new(),
+                    unix_ms: honey.clock().now_unix_ms(),
+                });
+                honey.replay().finish_run(&run_id_bg);
+                let _ = honey.clear_region_lock();
+                return;
+            }
+        };
+
+        let ctx = ReplayRuntimeContext {
+            gateway: &gateway,
+            inspector: honey.window_inspector().as_ref(),
+            coordinator: honey.channel_coordinator(),
+            breaker: honey.circuit_breaker(),
+            modal_checker: honey.modal_checker().as_ref(),
+            adapters: honey.adapters(),
+            bridge_executor: honey.bridge_executor().as_ref(),
+            clock: honey.clock(),
+            session_id: honey.cua_session_id(),
+        };
+
+        if let Err(err) = execute_solidified_workflow(
+            &solidified,
+            &ctx,
+            &sink,
+            &cancel_flag,
+            &run_id_bg,
+            &opts,
+        ) {
+            sink.emit(ReplayProgressEvent {
+                run_id: run_id_bg.clone(),
+                workflow_id: wid_bg,
+                step_id: None,
+                step_index: None,
+                total_steps,
+                event_kind: ReplayEventKind::Failed,
+                message: format!("deterministic replay aborted with error: {err}"),
+                before_screenshot: None,
+                after_screenshot: None,
+                recovery_options: Vec::new(),
+                unix_ms: honey.clock().now_unix_ms(),
+            });
+        }
+
+        honey.replay().finish_run(&run_id_bg);
+        let _ = honey.clear_region_lock();
+    });
+
+    Ok(ReplayRunId {
+        run_id,
+        workflow_id: resolved_workflow_id,
+        revision,
+        total_steps,
+    })
+}
+
+/// Cancels an active `蓄势待发` replay run cleanly and unlocks the bound target region.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_cancel_replay(
+    state: tauri::State<'_, HoneyState>,
+    run_id: String,
+) -> HoneyResult<()> {
+    let _workflow_id = state.replay().request_cancel(&run_id)?;
+    state.clear_region_lock()?;
+    Ok(())
+}
+
 /// Builds the typed `tauri-specta` registry for all Honey commands.
 pub fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new().commands(collect_commands![
@@ -727,6 +860,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         honey_solidify_workflow,
         honey_list_workflows,
         honey_get_workflow_detail,
+        honey_replay_workflow::<tauri::Wry>,
+        honey_cancel_replay,
     ])
 }
 
@@ -822,5 +957,7 @@ mod tests {
         assert!(content.contains("honeySolidifyWorkflow"));
         assert!(content.contains("honeyListWorkflows"));
         assert!(content.contains("honeyGetWorkflowDetail"));
+        assert!(content.contains("honeyReplayWorkflow"));
+        assert!(content.contains("honeyCancelReplay"));
     }
 }

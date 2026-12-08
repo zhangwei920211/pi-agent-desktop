@@ -57,6 +57,8 @@
     "allow-honey-update-workflow-step",
     "allow-honey-solidify-workflow",
     "allow-honey-list-workflows",
-    "allow-honey-get-workflow-detail"
+    "allow-honey-get-workflow-detail",
+    "allow-honey-replay-workflow",
+    "allow-honey-cancel-replay"
   ]
 }

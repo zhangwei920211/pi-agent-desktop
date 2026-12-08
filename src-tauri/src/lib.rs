@@ -1607,7 +1607,9 @@ pub fn run() {
             honey::honey_update_workflow_step,
             honey::honey_solidify_workflow,
             honey::honey_list_workflows,
-            honey::honey_get_workflow_detail
+            honey::honey_get_workflow_detail,
+            honey::honey_replay_workflow,
+            honey::honey_cancel_replay
         ])
         .setup(move |app| {
             let honey_app_data_dir = app

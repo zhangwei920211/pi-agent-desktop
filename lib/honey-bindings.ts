@@ -304,6 +304,29 @@ async honeyGetWorkflowDetail(workflowId: string) : Promise<Result<WorkflowSnapsh
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Runs a `solidified` workflow deterministically (0 LLM calls) under M2 region bounds
+ * and streams step progress updates via Tauri Event `honey://replay-progress`.
+ */
+async honeyReplayWorkflow(workflowId: string, opts: ReplayOptions) : Promise<Result<ReplayRunId, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_replay_workflow", { workflowId, opts }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Cancels an active `蓄势待发` replay run cleanly and unlocks the bound target region.
+ */
+async honeyCancelReplay(runId: string) : Promise<Result<null, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_cancel_replay", { runId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -429,6 +452,14 @@ export type ObservationPack = { captureId: string; sessionId: string; filePath: 
  * Payload for registering or refreshing a target software asset.
  */
 export type RegisterSoftwareInput = { displayName: string; version: string; publisher: string | null; installDir: string | null; executablePath: string | null; docSourceTier: DocSourceTier | null; docSourceRef: string | null }
+/**
+ * Options customizing a single deterministic workflow replay invocation.
+ */
+export type ReplayOptions = { dryRun: boolean | null; stopAtStep: number | null; skipConfirmPrompts: boolean | null }
+/**
+ * Immediate handle returned by `honey_replay_workflow` for event correlation & cancellation.
+ */
+export type ReplayRunId = { runId: string; workflowId: string; revision: number; totalSteps: number }
 /**
  * Physical screen bounding box in Virtual Desktop pixel coordinates (`SPEC-M2` 3.1).
  */
