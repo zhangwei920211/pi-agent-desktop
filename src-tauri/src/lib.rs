@@ -17,6 +17,7 @@ use std::os::windows::process::CommandExt as _;
 
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url};
 
+pub mod honey;
 mod logging;
 mod native_prefs;
 mod shell;
@@ -1579,9 +1580,19 @@ pub fn run() {
             app_ready,
             window_painted,
             set_ui_theme,
-            clear_app_cache
+            clear_app_cache,
+            honey::honey_foundation_info
         ])
         .setup(move |app| {
+            let honey_data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("honey-fallback"))
+                .join("honey");
+            app.manage(honey::HoneyState::new(
+                honey_data_dir,
+                honey::error::SystemClock::arc(),
+            ));
             desktop_log(
                 app.handle(),
                 &format!(

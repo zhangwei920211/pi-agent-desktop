@@ -30,6 +30,7 @@
     "allow-window-painted",
     "allow-set-ui-theme",
     "allow-clear-app-cache",
-    "allow-get-desktop-api-token"
+    "allow-get-desktop-api-token",
+    "allow-honey-foundation-info"
   ]
 }
