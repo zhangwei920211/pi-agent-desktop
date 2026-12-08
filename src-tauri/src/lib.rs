@@ -1602,7 +1602,12 @@ pub fn run() {
             honey::honey_get_active_region_lock,
             honey::honey_inspect_region_uia,
             honey::honey_execute_guarded_action,
-            honey::honey_invoke_ecosystem_bridge
+            honey::honey_invoke_ecosystem_bridge,
+            honey::honey_create_workflow_draft,
+            honey::honey_update_workflow_step,
+            honey::honey_solidify_workflow,
+            honey::honey_list_workflows,
+            honey::honey_get_workflow_detail
         ])
         .setup(move |app| {
             let honey_app_data_dir = app

@@ -994,7 +994,7 @@ fn list_capability_nodes(
         .collect())
 }
 
-fn query_capability_node_by_id(
+pub(crate) fn query_capability_node_by_id(
     conn: &rusqlite::Connection,
     software_id: &str,
     node_id: &str,

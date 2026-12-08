@@ -17,6 +17,8 @@ pub mod region_picker;
 pub mod sidecar;
 pub mod software_scan;
 pub mod uia_crawler;
+pub mod workflow_graph;
+pub mod workflow_repo;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -50,6 +52,8 @@ use region_picker::{
 };
 use sidecar::{SidecarHealthReport, SidecarManager, SidecarResolveInput};
 use software_scan::{scan_installed_software, InstalledSoftwareCandidate, NoopCuaAppDiscovery};
+use workflow_graph::{WorkflowSnapshot, WorkflowStep, WorkflowSummary};
+use workflow_repo::{CreateWorkflowInput, WorkflowRepo, WorkflowStepPatch};
 
 /// Runtime summary returned to verify the Honey backend foundation and IPC bindings.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -79,6 +83,7 @@ pub struct HoneyState {
     circuit_breaker: CircuitBreaker,
     modal_checker: Arc<dyn ModalCheckPort>,
     bridge_executor: Arc<dyn EcosystemBridgePort>,
+    workflows: WorkflowRepo,
 }
 
 impl HoneyState {
@@ -98,6 +103,7 @@ impl HoneyState {
         let assets = AssetRepo::new(db.clone(), Arc::clone(&clock));
         let embedder = FastEmbedder::arc(&honey_dir);
         let web_fetcher = AdapterWebFetcher::arc();
+        let workflows = WorkflowRepo::new(db.clone(), Arc::clone(&clock));
         Ok(Self {
             data_dir: honey_dir,
             clock,
@@ -115,6 +121,7 @@ impl HoneyState {
             circuit_breaker: CircuitBreaker::new(),
             modal_checker: Win32ModalCheck::arc(),
             bridge_executor: ProcessEcosystemBridgeExecutor::arc(),
+            workflows,
         })
     }
 
@@ -127,6 +134,7 @@ impl HoneyState {
         let assets = AssetRepo::new(db.clone(), Arc::clone(&clock));
         let embedder = FastEmbedder::arc(&honey_dir);
         let web_fetcher = AdapterWebFetcher::arc();
+        let workflows = WorkflowRepo::new(db.clone(), Arc::clone(&clock));
         Ok(Self {
             data_dir: honey_dir,
             clock,
@@ -144,6 +152,7 @@ impl HoneyState {
             circuit_breaker: CircuitBreaker::new(),
             modal_checker: Win32ModalCheck::arc(),
             bridge_executor: ProcessEcosystemBridgeExecutor::arc(),
+            workflows,
         })
     }
 
@@ -251,6 +260,10 @@ impl HoneyState {
 
     pub fn bridge_executor(&self) -> &Arc<dyn EcosystemBridgePort> {
         &self.bridge_executor
+    }
+
+    pub fn workflows(&self) -> &WorkflowRepo {
+        &self.workflows
     }
 
     pub fn foundation_info(&self) -> HoneyFoundationInfo {
@@ -615,6 +628,75 @@ pub async fn honey_invoke_ecosystem_bridge(
     .map_err(|err| HoneyError::Internal(format!("ecosystem bridge worker failed: {err}")))?
 }
 
+/// Creates a new `draft` workflow snapshot bound to a software asset and active region lock.
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_create_workflow_draft(
+    state: tauri::State<'_, HoneyState>,
+    input: CreateWorkflowInput,
+) -> HoneyResult<WorkflowSnapshot> {
+    let workflows = state.workflows().clone();
+    tokio::task::spawn_blocking(move || workflows.create_workflow_draft(input))
+        .await
+        .map_err(|err| HoneyError::Internal(format!("create workflow worker failed: {err}")))?
+}
+
+/// Updates a workflow step and atomically increments the parent workflow's `revision`.
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_update_workflow_step(
+    state: tauri::State<'_, HoneyState>,
+    step_id: String,
+    patch: WorkflowStepPatch,
+) -> HoneyResult<WorkflowStep> {
+    let workflows = state.workflows().clone();
+    tokio::task::spawn_blocking(move || workflows.update_workflow_step(&step_id, patch))
+        .await
+        .map_err(|err| HoneyError::Internal(format!("update workflow step worker failed: {err}")))?
+}
+
+/// Validates DAG topology (`petgraph`) and transitions a `draft` workflow into `solidified`.
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_solidify_workflow(
+    state: tauri::State<'_, HoneyState>,
+    workflow_id: String,
+) -> HoneyResult<WorkflowSnapshot> {
+    let workflows = state.workflows().clone();
+    tokio::task::spawn_blocking(move || workflows.solidify_workflow(&workflow_id))
+        .await
+        .map_err(|err| HoneyError::Internal(format!("solidify workflow worker failed: {err}")))?
+}
+
+/// Lists workflow summaries optionally filtered by `softwareId` and `status`.
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_list_workflows(
+    state: tauri::State<'_, HoneyState>,
+    software_id: Option<String>,
+    status: Option<String>,
+) -> HoneyResult<Vec<WorkflowSummary>> {
+    let workflows = state.workflows().clone();
+    tokio::task::spawn_blocking(move || {
+        workflows.list_workflows(software_id.as_deref(), status.as_deref())
+    })
+    .await
+    .map_err(|err| HoneyError::Internal(format!("list workflows worker failed: {err}")))?
+}
+
+/// Fetches a full workflow snapshot including ordered steps and locked region metadata.
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_get_workflow_detail(
+    state: tauri::State<'_, HoneyState>,
+    workflow_id: String,
+) -> HoneyResult<WorkflowSnapshot> {
+    let workflows = state.workflows().clone();
+    tokio::task::spawn_blocking(move || workflows.get_workflow_detail(&workflow_id))
+        .await
+        .map_err(|err| HoneyError::Internal(format!("get workflow detail worker failed: {err}")))?
+}
+
 /// Builds the typed `tauri-specta` registry for all Honey commands.
 pub fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new().commands(collect_commands![
@@ -640,6 +722,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         honey_inspect_region_uia,
         honey_execute_guarded_action,
         honey_invoke_ecosystem_bridge,
+        honey_create_workflow_draft,
+        honey_update_workflow_step,
+        honey_solidify_workflow,
+        honey_list_workflows,
+        honey_get_workflow_detail,
     ])
 }
 
@@ -730,5 +817,10 @@ mod tests {
         assert!(content.contains("honeyInspectRegionUia"));
         assert!(content.contains("honeyExecuteGuardedAction"));
         assert!(content.contains("honeyInvokeEcosystemBridge"));
+        assert!(content.contains("honeyCreateWorkflowDraft"));
+        assert!(content.contains("honeyUpdateWorkflowStep"));
+        assert!(content.contains("honeySolidifyWorkflow"));
+        assert!(content.contains("honeyListWorkflows"));
+        assert!(content.contains("honeyGetWorkflowDetail"));
     }
 }

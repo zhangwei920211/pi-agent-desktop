@@ -135,6 +135,42 @@ pub const BASELINE_MIGRATIONS: &[Migration] = &[
             );
         "#,
     },
+    Migration {
+        version: 3,
+        name: "003_m3_workflows",
+        sql: r#"
+            CREATE TABLE IF NOT EXISTS workflows (
+                id               TEXT PRIMARY KEY,
+                software_id      TEXT NOT NULL REFERENCES software_assets(id),
+                name             TEXT NOT NULL,
+                description      TEXT NOT NULL DEFAULT '',
+                region_lock_json TEXT NOT NULL,
+                revision         INTEGER NOT NULL DEFAULT 1,
+                status           TEXT NOT NULL,
+                created_at       TEXT NOT NULL,
+                updated_at       TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS workflow_steps (
+                id                  TEXT PRIMARY KEY,
+                workflow_id         TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+                step_index          INTEGER NOT NULL,
+                summary_title       TEXT NOT NULL,
+                capability_node_id  TEXT REFERENCES capability_nodes(id),
+                action_kind         TEXT NOT NULL,
+                action_payload_json TEXT NOT NULL,
+                before_screenshot   TEXT,
+                after_screenshot    TEXT,
+                confirm_required    INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_workflows_software_status
+                ON workflows(software_id, status);
+
+            CREATE INDEX IF NOT EXISTS idx_workflow_steps_workflow_order
+                ON workflow_steps(workflow_id, step_index);
+        "#,
+    },
 ];
 
 /// Thread-safe handle to Honey's SQLite (`WAL + FTS5 + sqlite-vec`) database.
@@ -367,7 +403,7 @@ mod tests {
             Ok((journal, fk))
         });
         assert_eq!(check, Ok(("wal".to_owned(), 1)));
-        assert_eq!(db.applied_migration_versions(), Ok(vec![1, 2]));
+        assert_eq!(db.applied_migration_versions(), Ok(vec![1, 2, 3]));
 
         // Re-opening must keep existing migrations untouched (idempotent).
         drop(db);
@@ -375,7 +411,7 @@ mod tests {
             Ok(db) => db,
             Err(err) => panic!("HoneyDb::open reopen failed: {err}"),
         };
-        assert_eq!(reopened.applied_migration_versions(), Ok(vec![1, 2]));
+        assert_eq!(reopened.applied_migration_versions(), Ok(vec![1, 2, 3]));
     }
 
     #[test]

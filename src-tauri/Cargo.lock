@@ -4433,6 +4433,7 @@ dependencies = [
  "fixedbitset",
  "hashbrown 0.15.5",
  "indexmap 2.14.2",
+ "serde",
 ]
 
 [[package]]
@@ -4556,6 +4557,7 @@ dependencies = [
  "libchm",
  "objc2",
  "objc2-foundation",
+ "petgraph",
  "rusqlite",
  "serde",
  "serde_json",

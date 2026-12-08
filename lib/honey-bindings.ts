@@ -249,6 +249,61 @@ async honeyInvokeEcosystemBridge(request: EcosystemBridgeRequest) : Promise<Resu
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Creates a new `draft` workflow snapshot bound to a software asset and active region lock.
+ */
+async honeyCreateWorkflowDraft(input: CreateWorkflowInput) : Promise<Result<WorkflowSnapshot, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_create_workflow_draft", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Updates a workflow step and atomically increments the parent workflow's `revision`.
+ */
+async honeyUpdateWorkflowStep(stepId: string, patch: WorkflowStepPatch) : Promise<Result<WorkflowStep, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_update_workflow_step", { stepId, patch }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Validates DAG topology (`petgraph`) and transitions a `draft` workflow into `solidified`.
+ */
+async honeySolidifyWorkflow(workflowId: string) : Promise<Result<WorkflowSnapshot, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_solidify_workflow", { workflowId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lists workflow summaries optionally filtered by `softwareId` and `status`.
+ */
+async honeyListWorkflows(softwareId: string | null, status: string | null) : Promise<Result<WorkflowSummary[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_list_workflows", { softwareId, status }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Fetches a full workflow snapshot including ordered steps and locked region metadata.
+ */
+async honeyGetWorkflowDetail(workflowId: string) : Promise<Result<WorkflowSnapshot, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_get_workflow_detail", { workflowId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -302,6 +357,10 @@ export type CapabilitySourceKind = "uia" | "doc" | "merged"
  * Coverage telemetry quantifying "zero-omission" toolbar/option/sub-option registration.
  */
 export type CoverageStats = { softwareId: string; totalNodes: number; topContainerCount: number; optionCount: number; subOptionCount: number; documentedCount: number; verifiedLiveCount: number; docChunkCount: number; coverageRatio: number }
+/**
+ * Request payload for `honey_create_workflow_draft`.
+ */
+export type CreateWorkflowInput = { softwareId: string; name: string; description: string | null; regionLockJson: string; steps: WorkflowStepInput[] }
 /**
  * Tier-2 adapter families permitted for on-demand documentation retrieval.
  */
@@ -406,6 +465,34 @@ export type VerificationEvaluation = { verified: boolean; usedBoundsFallback: bo
  * Request payload for fetching and indexing web documentation via a policy-guarded Tier-2 adapter.
  */
 export type WebDocFetchInput = { softwareId: string; url: string; adapterKind: DocFetchAdapterKind; isThirdParty: boolean; userConsentedThirdParty: boolean; allowLargePayload: boolean }
+/**
+ * Supported deterministic action kinds inside a workflow step (`SPEC-M3` 3.1).
+ */
+export type WorkflowActionKind = "click" | "double_click" | "right_click" | "type_text" | "hotkey" | "invoke_menu" | "wait"
+/**
+ * Full hydrated workflow snapshot including ordered steps (`workflows` + `workflow_steps`).
+ */
+export type WorkflowSnapshot = { id: string; softwareId: string; name: string; description: string; regionLockJson: string; revision: number; status: WorkflowStatus; steps: WorkflowStep[]; createdAt: string; updatedAt: string }
+/**
+ * Lifecycle state of a Honey workflow snapshot (`SPEC-M3` 3.1).
+ */
+export type WorkflowStatus = "draft" | "solidified" | "archived"
+/**
+ * Ordered workflow step record (`workflow_steps` table).
+ */
+export type WorkflowStep = { id: string; workflowId: string; stepIndex: number; summaryTitle: string; capabilityNodeId: string | null; actionKind: WorkflowActionKind; actionPayloadJson: string; beforeScreenshot: string | null; afterScreenshot: string | null; confirmRequired: boolean }
+/**
+ * Input payload representing one step when creating a workflow draft (`SPEC-M3` 3.3).
+ */
+export type WorkflowStepInput = { stepIndex: number; summaryTitle: string; capabilityNodeId: string | null; actionKind: WorkflowActionKind; actionPayloadJson: string; beforeScreenshot: string | null; afterScreenshot: string | null; confirmRequired: boolean }
+/**
+ * Partial update payload for `honey_update_workflow_step` (used by `思维大爆炸` editor).
+ */
+export type WorkflowStepPatch = { stepIndex: number | null; summaryTitle: string | null; capabilityNodeId: string | null; clearCapabilityNode: boolean | null; actionKind: WorkflowActionKind | null; actionPayloadJson: string | null; beforeScreenshot: string | null; afterScreenshot: string | null; confirmRequired: boolean | null }
+/**
+ * Lightweight list projection for a workflow snapshot.
+ */
+export type WorkflowSummary = { id: string; softwareId: string; name: string; description: string; regionLockJson: string; revision: number; status: WorkflowStatus; stepCount: number; createdAt: string; updatedAt: string }
 
 /** tauri-specta globals **/
 

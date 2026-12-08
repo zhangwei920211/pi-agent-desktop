@@ -52,6 +52,11 @@
     "allow-honey-get-active-region-lock",
     "allow-honey-inspect-region-uia",
     "allow-honey-execute-guarded-action",
-    "allow-honey-invoke-ecosystem-bridge"
+    "allow-honey-invoke-ecosystem-bridge",
+    "allow-honey-create-workflow-draft",
+    "allow-honey-update-workflow-step",
+    "allow-honey-solidify-workflow",
+    "allow-honey-list-workflows",
+    "allow-honey-get-workflow-detail"
   ]
 }
