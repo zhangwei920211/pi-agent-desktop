@@ -1588,7 +1588,8 @@ pub fn run() {
             honey::honey_update_adapter_config,
             honey::honey_scan_installed_software,
             honey::honey_register_software,
-            honey::honey_set_practice_dir
+            honey::honey_set_practice_dir,
+            honey::honey_scan_local_docs
         ])
         .setup(move |app| {
             let honey_app_data_dir = app

@@ -3,6 +3,8 @@
 pub mod adapters;
 pub mod asset_repo;
 pub mod db;
+pub mod doc_parser;
+pub mod doc_scanner;
 pub mod error;
 pub mod sidecar;
 pub mod software_scan;
@@ -16,6 +18,7 @@ use tauri_specta::{collect_commands, Builder};
 use adapters::{AdapterConfig, AdapterHealthReport, AdapterRegistry, AdaptersPolicySummary};
 use asset_repo::{AssetRepo, RegisterSoftwareInput, SoftwareAsset};
 use db::HoneyDb;
+use doc_scanner::{scan_local_docs, secondary_doc_roots_for_asset, LocalDocEntry};
 use error::{Clock, HoneyError, HoneyResult};
 use sidecar::{SidecarHealthReport, SidecarManager, SidecarResolveInput};
 use software_scan::{scan_installed_software, InstalledSoftwareCandidate, NoopCuaAppDiscovery};
@@ -185,6 +188,19 @@ pub fn honey_set_practice_dir(
     state.assets().set_practice_dir(&software_id, &dir_path)
 }
 
+/// Discovers documentation files prioritizing the software's `install_dir` ahead of fallback folders.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_scan_local_docs(
+    state: tauri::State<'_, HoneyState>,
+    software_id: String,
+) -> HoneyResult<Vec<LocalDocEntry>> {
+    let asset = state.assets().get_software(&software_id)?;
+    let install_dir = asset.install_dir.as_deref().map(Path::new);
+    let extra_roots = secondary_doc_roots_for_asset(&asset, state.data_dir());
+    scan_local_docs(install_dir, &extra_roots)
+}
+
 /// Builds the typed `tauri-specta` registry for all Honey commands.
 pub fn specta_builder<R: tauri::Runtime>() -> Builder<R> {
     Builder::<R>::new().commands(collect_commands![
@@ -196,6 +212,7 @@ pub fn specta_builder<R: tauri::Runtime>() -> Builder<R> {
         honey_scan_installed_software,
         honey_register_software,
         honey_set_practice_dir,
+        honey_scan_local_docs,
     ])
 }
 
@@ -277,5 +294,6 @@ mod tests {
         assert!(content.contains("honeyScanInstalledSoftware"));
         assert!(content.contains("honeyRegisterSoftware"));
         assert!(content.contains("honeySetPracticeDir"));
+        assert!(content.contains("honeyScanLocalDocs"));
     }
 }

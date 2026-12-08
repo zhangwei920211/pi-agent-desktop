@@ -38,6 +38,7 @@
     "allow-honey-update-adapter-config",
     "allow-honey-scan-installed-software",
     "allow-honey-register-software",
-    "allow-honey-set-practice-dir"
+    "allow-honey-set-practice-dir",
+    "allow-honey-scan-local-docs"
   ]
 }

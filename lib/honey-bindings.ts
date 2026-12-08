@@ -94,6 +94,17 @@ async honeySetPracticeDir(softwareId: string, dirPath: string) : Promise<Result<
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Discovers documentation files prioritizing the software's `install_dir` ahead of fallback folders.
+ */
+async honeyScanLocalDocs(softwareId: string) : Promise<Result<LocalDocEntry[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_scan_local_docs", { softwareId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -143,6 +154,10 @@ export type InitStatus = "discovered" | "docs_ready" | "indexed" | "ready"
  * Discovered Windows application candidate before user selection and persistence.
  */
 export type InstalledSoftwareCandidate = { displayName: string; version: string; publisher: string | null; installDir: string | null; executablePath: string | null; source: SoftwareSource }
+/**
+ * Local documentation candidate discovered with install-directory-first ranking.
+ */
+export type LocalDocEntry = { filePath: string; fileName: string; extension: string; sizeBytes: number; priorityRank: number; sourceGroup: string }
 /**
  * Payload for registering or refreshing a target software asset.
  */

@@ -112,3 +112,8 @@ commands.allow = ["honey_register_software"]
 identifier = "allow-honey-set-practice-dir"
 description = "Allows binding a validated user-authorized practice directory to a software asset."
 commands.allow = ["honey_set_practice_dir"]
+
+[[permission]]
+identifier = "allow-honey-scan-local-docs"
+description = "Allows install-directory-first scanning of local software documentation files."
+commands.allow = ["honey_scan_local_docs"]
