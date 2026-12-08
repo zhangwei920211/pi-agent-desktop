@@ -39,6 +39,8 @@
     "allow-honey-scan-installed-software",
     "allow-honey-register-software",
     "allow-honey-set-practice-dir",
-    "allow-honey-scan-local-docs"
+    "allow-honey-scan-local-docs",
+    "allow-honey-ingest-local-docs",
+    "allow-honey-search-doc-chunks"
   ]
 }

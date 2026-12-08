@@ -5,7 +5,9 @@ pub mod asset_repo;
 pub mod db;
 pub mod doc_parser;
 pub mod doc_scanner;
+pub mod embedder;
 pub mod error;
+pub mod hybrid_search;
 pub mod sidecar;
 pub mod software_scan;
 
@@ -19,7 +21,9 @@ use adapters::{AdapterConfig, AdapterHealthReport, AdapterRegistry, AdaptersPoli
 use asset_repo::{AssetRepo, RegisterSoftwareInput, SoftwareAsset};
 use db::HoneyDb;
 use doc_scanner::{scan_local_docs, secondary_doc_roots_for_asset, LocalDocEntry};
+use embedder::{Embedder, FastEmbedder};
 use error::{Clock, HoneyError, HoneyResult};
+use hybrid_search::{ingest_local_docs, search_doc_chunks, DocSearchHit, IngestDocsStats};
 use sidecar::{SidecarHealthReport, SidecarManager, SidecarResolveInput};
 use software_scan::{scan_installed_software, InstalledSoftwareCandidate, NoopCuaAppDiscovery};
 
@@ -41,6 +45,7 @@ pub struct HoneyState {
     sidecar: SidecarManager,
     adapters: AdapterRegistry,
     assets: AssetRepo,
+    embedder: Arc<dyn Embedder>,
 }
 
 impl HoneyState {
@@ -58,6 +63,7 @@ impl HoneyState {
         let adapters = AdapterRegistry::load_or_init(&app_data_dir)?;
         let sidecar = SidecarManager::from_app_paths(resource_dir);
         let assets = AssetRepo::new(db.clone(), Arc::clone(&clock));
+        let embedder = FastEmbedder::arc(&honey_dir);
         Ok(Self {
             data_dir: honey_dir,
             clock,
@@ -65,22 +71,26 @@ impl HoneyState {
             sidecar,
             adapters,
             assets,
+            embedder,
         })
     }
 
     /// Creates Honey state backed by an isolated in-memory database and temp adapters registry.
     pub fn in_memory(app_data_dir: PathBuf, clock: Arc<dyn Clock>) -> HoneyResult<Self> {
+        let honey_dir = app_data_dir.join("honey");
         let db = HoneyDb::open_in_memory(clock.as_ref())?;
         let adapters = AdapterRegistry::load_or_init(&app_data_dir)?;
         let sidecar = SidecarManager::new(SidecarResolveInput::default());
         let assets = AssetRepo::new(db.clone(), Arc::clone(&clock));
+        let embedder = FastEmbedder::arc(&honey_dir);
         Ok(Self {
-            data_dir: app_data_dir.join("honey"),
+            data_dir: honey_dir,
             clock,
             db,
             sidecar,
             adapters,
             assets,
+            embedder,
         })
     }
 
@@ -106,6 +116,10 @@ impl HoneyState {
 
     pub fn assets(&self) -> &AssetRepo {
         &self.assets
+    }
+
+    pub fn embedder(&self) -> &Arc<dyn Embedder> {
+        &self.embedder
     }
 
     pub fn foundation_info(&self) -> HoneyFoundationInfo {
@@ -201,6 +215,42 @@ pub fn honey_scan_local_docs(
     scan_local_docs(install_dir, &extra_roots)
 }
 
+/// Parses, embeds, and indexes local documentation files for a registered software asset.
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_ingest_local_docs(
+    state: tauri::State<'_, HoneyState>,
+    software_id: String,
+    file_paths: Vec<String>,
+) -> HoneyResult<IngestDocsStats> {
+    ingest_local_docs(
+        state.db(),
+        Arc::clone(state.embedder()),
+        &software_id,
+        &file_paths,
+    )
+    .await
+}
+
+/// Queries a software version's indexed docs via FTS5 BM25 + `sqlite-vec` KNN + RRF (`k = 60`).
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_search_doc_chunks(
+    state: tauri::State<'_, HoneyState>,
+    software_id: String,
+    query: String,
+    top_k: u32,
+) -> HoneyResult<Vec<DocSearchHit>> {
+    search_doc_chunks(
+        state.db(),
+        Arc::clone(state.embedder()),
+        &software_id,
+        &query,
+        top_k,
+    )
+    .await
+}
+
 /// Builds the typed `tauri-specta` registry for all Honey commands.
 pub fn specta_builder<R: tauri::Runtime>() -> Builder<R> {
     Builder::<R>::new().commands(collect_commands![
@@ -213,6 +263,8 @@ pub fn specta_builder<R: tauri::Runtime>() -> Builder<R> {
         honey_register_software,
         honey_set_practice_dir,
         honey_scan_local_docs,
+        honey_ingest_local_docs,
+        honey_search_doc_chunks,
     ])
 }
 
@@ -295,5 +347,7 @@ mod tests {
         assert!(content.contains("honeyRegisterSoftware"));
         assert!(content.contains("honeySetPracticeDir"));
         assert!(content.contains("honeyScanLocalDocs"));
+        assert!(content.contains("honeyIngestLocalDocs"));
+        assert!(content.contains("honeySearchDocChunks"));
     }
 }

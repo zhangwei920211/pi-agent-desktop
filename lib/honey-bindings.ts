@@ -105,6 +105,28 @@ async honeyScanLocalDocs(softwareId: string) : Promise<Result<LocalDocEntry[], H
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Parses, embeds, and indexes local documentation files for a registered software asset.
+ */
+async honeyIngestLocalDocs(softwareId: string, filePaths: string[]) : Promise<Result<IngestDocsStats, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_ingest_local_docs", { softwareId, filePaths }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Queries a software version's indexed docs via FTS5 BM25 + `sqlite-vec` KNN + RRF (`k = 60`).
+ */
+async honeySearchDocChunks(softwareId: string, query: string, topK: number) : Promise<Result<DocSearchHit[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_search_doc_chunks", { softwareId, query, topK }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -135,6 +157,10 @@ export type AdapterKind = "scraper_adapter" | "browser_adapter" | "mcp_script_ho
  */
 export type AdaptersPolicySummary = { configPath: string; schemaVersion: number; tier1FixedDomains: string[]; adapters: AdapterConfig[] }
 /**
+ * Hybrid FTS5 + `sqlite-vec` documentation search hit fused with Reciprocal Rank Fusion.
+ */
+export type DocSearchHit = { chunkId: string; softwareId: string; sourceFile: string; sectionPath: string; chunkIndex: number; content: string; rrfScore: number; ftsRank: number | null; vecRank: number | null; vecDistance: number | null }
+/**
  * Document acquisition provenance tier recorded on a registered software asset.
  */
 export type DocSourceTier = "local" | "official" | "third_party_confirmed" | "uia_only"
@@ -146,6 +172,10 @@ export type HoneyError = { code: "ConsentRequired"; details: string } | { code: 
  * Runtime summary returned to verify the Honey backend foundation and IPC bindings.
  */
 export type HoneyFoundationInfo = { productName: string; dataDir: string; unixMs: number }
+/**
+ * Summary telemetry produced after parsing, embedding, and indexing local or fetched documentation.
+ */
+export type IngestDocsStats = { softwareId: string; filesProcessed: number; chunksIndexed: number; skippedFiles: number }
 /**
  * Initialization lifecycle stage gating access to Honey's 3 execution modes.
  */

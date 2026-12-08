@@ -17,6 +17,7 @@ tauri-build = { version = "2.5.5", features = [] }
 [dependencies]
 anyhow = "1"
 dunce = "1"
+fastembed = { version = "7.8.1", default-features = false, features = ["onnx", "ort-download-binaries-rustls-tls", "hf-hub-rustls-tls", "fancy-regex"] }
 getrandom = "0.3"
 kreuzberg = { version = "4.10.4", features = ["pdf", "bundled-pdfium", "office", "excel", "html", "chunking"] }
 libc = "0.2"

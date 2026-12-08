@@ -117,3 +117,13 @@ commands.allow = ["honey_set_practice_dir"]
 identifier = "allow-honey-scan-local-docs"
 description = "Allows install-directory-first scanning of local software documentation files."
 commands.allow = ["honey_scan_local_docs"]
+
+[[permission]]
+identifier = "allow-honey-ingest-local-docs"
+description = "Allows parsing, embedding, and indexing local documentation files into honey.db."
+commands.allow = ["honey_ingest_local_docs"]
+
+[[permission]]
+identifier = "allow-honey-search-doc-chunks"
+description = "Allows hybrid FTS5 + sqlite-vec RRF search over indexed documentation chunks."
+commands.allow = ["honey_search_doc_chunks"]
