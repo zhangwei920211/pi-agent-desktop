@@ -3,6 +3,8 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const fs = require("node:fs");
 // eslint-disable-next-line @typescript-eslint/no-require-imports
+const os = require("node:os");
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 const path = require("node:path");
 
 // Timestamp every line the server writes to stdout/stderr. Both streams are
@@ -22,6 +24,39 @@ for (const stream of [process.stdout, process.stderr]) {
     }
     return write(chunk, encoding, callback);
   };
+}
+
+// Honey Route 1 isolation guard: refuse to boot into the user's legacy `~/.pi`
+// directory or (when Honey isolation mode / production is active) without an
+// explicit isolated `PI_CODING_AGENT_DIR`.
+{
+  const rawAgentDir = String(process.env.PI_CODING_AGENT_DIR ?? "").trim();
+  const requireIsolatedAgentDir =
+    process.env.HONEY_REQUIRE_ISOLATED_AGENT_DIR === "1" ||
+    process.env.NODE_ENV === "production";
+
+  if (requireIsolatedAgentDir && !rawAgentDir) {
+    console.error(
+      "[Honey] Refusing to start: PI_CODING_AGENT_DIR must be set to an isolated Honey directory.",
+    );
+    process.exit(1);
+  }
+
+  if (rawAgentDir) {
+    const normalizePath = (value) => {
+      const resolved = path.resolve(value);
+      return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    };
+    const resolvedAgent = path.resolve(rawAgentDir);
+    const legacyPiRoot = path.resolve(os.homedir(), ".pi");
+    const rel = path.relative(normalizePath(legacyPiRoot), normalizePath(resolvedAgent));
+    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+      console.error(
+        `[Honey] Refusing to start: PI_CODING_AGENT_DIR (${resolvedAgent}) must not reside inside ~/.pi (${legacyPiRoot}).`,
+      );
+      process.exit(1);
+    }
+  }
 }
 
 // Reuse V8's compiled code across launches. The server loads a few hundred

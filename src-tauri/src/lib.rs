@@ -77,6 +77,16 @@ const SERVER_START_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// the agent starts (tools, scripts) would inherit.
 #[cfg(feature = "custom-protocol")]
 const COMPILE_CACHE_DIR_ENV: &str = "PI_DESKTOP_COMPILE_CACHE_DIR";
+#[cfg(feature = "custom-protocol")]
+const PI_CODING_AGENT_DIR_ENV: &str = "PI_CODING_AGENT_DIR";
+#[cfg(feature = "custom-protocol")]
+const PI_CODING_AGENT_SESSION_DIR_ENV: &str = "PI_CODING_AGENT_SESSION_DIR";
+#[cfg(feature = "custom-protocol")]
+const PI_PACKAGE_DIR_ENV: &str = "PI_PACKAGE_DIR";
+#[cfg(feature = "custom-protocol")]
+const NODE_OPTIONS_ENV: &str = "NODE_OPTIONS";
+#[cfg(feature = "custom-protocol")]
+const HONEY_REQUIRE_ISOLATED_AGENT_DIR_ENV: &str = "HONEY_REQUIRE_ISOLATED_AGENT_DIR";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -792,6 +802,88 @@ fn server_log_tail(log_path: &Path) -> String {
 }
 
 #[cfg(feature = "custom-protocol")]
+fn resolve_honey_agent_dirs(app_data_dir: &Path) -> (PathBuf, PathBuf) {
+    let agent_dir = app_data_dir.join("pi-agent");
+    let sessions_dir = agent_dir.join("sessions");
+    (agent_dir, sessions_dir)
+}
+
+#[cfg(feature = "custom-protocol")]
+fn lexical_normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut stack: Vec<Component<'_>> = Vec::new();
+    for component in dunce::simplified(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(stack.last(), Some(Component::Normal(_))) {
+                    stack.pop();
+                } else if !matches!(
+                    stack.last(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    stack.push(component);
+                }
+            }
+            Component::Prefix(_) => {
+                stack.clear();
+                stack.push(component);
+            }
+            Component::RootDir => {
+                if !matches!(stack.last(), Some(Component::Prefix(_))) {
+                    stack.clear();
+                }
+                stack.push(component);
+            }
+            Component::Normal(_) => stack.push(component),
+        }
+    }
+    stack.into_iter().collect()
+}
+
+#[cfg(feature = "custom-protocol")]
+fn components_equal(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
+    #[cfg(windows)]
+    {
+        a.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+#[cfg(feature = "custom-protocol")]
+fn is_inside_legacy_pi_dir(candidate: &Path, home_dir: &Path) -> bool {
+    let normalized_candidate = lexical_normalize_path(candidate);
+    let legacy_pi_dir = lexical_normalize_path(&home_dir.join(".pi"));
+    let cand_parts: Vec<_> = normalized_candidate.components().collect();
+    let pi_parts: Vec<_> = legacy_pi_dir.components().collect();
+
+    !pi_parts.is_empty()
+        && cand_parts.len() >= pi_parts.len()
+        && pi_parts
+            .iter()
+            .zip(cand_parts.iter())
+            .all(|(p, c)| components_equal(*p, *c))
+}
+
+#[cfg(feature = "custom-protocol")]
+fn apply_isolated_agent_env(command: &mut Command, agent_dir: &Path, sessions_dir: &Path) {
+    command
+        .env_remove(PI_CODING_AGENT_DIR_ENV)
+        .env_remove(PI_CODING_AGENT_SESSION_DIR_ENV)
+        .env_remove(PI_PACKAGE_DIR_ENV)
+        .env_remove(NODE_OPTIONS_ENV)
+        .env(PI_CODING_AGENT_DIR_ENV, agent_dir)
+        .env(PI_CODING_AGENT_SESSION_DIR_ENV, sessions_dir)
+        .env(HONEY_REQUIRE_ISOLATED_AGENT_DIR_ENV, "1");
+}
+
+#[cfg(feature = "custom-protocol")]
 fn start_packaged_server(
     app: &tauri::AppHandle,
     desktop_api_token: &str,
@@ -832,6 +924,22 @@ fn start_packaged_server(
         .open(&log_path)?;
     let stderr = stdout.try_clone()?;
 
+    let app_data_dir = child_process_compatible_path(&app.path().app_data_dir()?);
+    let (agent_dir, sessions_dir) = resolve_honey_agent_dirs(&app_data_dir);
+    if let Ok(home_dir) = app.path().home_dir() {
+        if is_inside_legacy_pi_dir(&agent_dir, &home_dir) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Isolated PI_CODING_AGENT_DIR ({}) must not resolve inside ~/.pi",
+                    agent_dir.display()
+                ),
+            )
+            .into());
+        }
+    }
+    fs::create_dir_all(&sessions_dir)?;
+
     let port = choose_port(app)?;
     let mut command = Command::new(&node_path);
     if let Ok(cache_dir) = app.path().app_cache_dir() {
@@ -850,6 +958,12 @@ fn start_packaged_server(
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
+
+    apply_isolated_agent_env(&mut command, &agent_dir, &sessions_dir);
+    desktop_log(
+        app,
+        &format!("isolated PI_CODING_AGENT_DIR={}", agent_dir.display()),
+    );
 
     if let Some(path) = server_process_path(&node_path) {
         command.env("PATH", path);
@@ -1101,6 +1215,83 @@ mod tests {
         assert!(response_has_instance_id(matching, expected));
         assert!(!response_has_instance_id(wrong, expected));
         assert!(!response_has_instance_id(body_spoof, expected));
+    }
+
+    #[test]
+    fn honey_agent_env_strips_inherited_vars_and_injects_isolated_dirs() {
+        let app_data = PathBuf::from(if cfg!(windows) {
+            r"C:\Users\alice\AppData\Roaming\Honey"
+        } else {
+            "/home/alice/.local/share/honey"
+        });
+        let (agent_dir, sessions_dir) = super::resolve_honey_agent_dirs(&app_data);
+
+        let mut command = std::process::Command::new("node");
+        command
+            .env("PI_CODING_AGENT_DIR", r"C:\Users\alice\.pi\agent")
+            .env("PI_CODING_AGENT_SESSION_DIR", "legacy-session")
+            .env("PI_PACKAGE_DIR", "legacy-pkg")
+            .env("NODE_OPTIONS", "--inspect");
+
+        super::apply_isolated_agent_env(&mut command, &agent_dir, &sessions_dir);
+
+        let envs: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(|val| val.to_os_string())))
+            .collect();
+
+        assert_eq!(envs.get(std::ffi::OsStr::new("PI_PACKAGE_DIR")), Some(&None));
+        assert_eq!(envs.get(std::ffi::OsStr::new("NODE_OPTIONS")), Some(&None));
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("PI_CODING_AGENT_DIR")),
+            Some(&Some(agent_dir.as_os_str().to_os_string()))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("PI_CODING_AGENT_SESSION_DIR")),
+            Some(&Some(sessions_dir.as_os_str().to_os_string()))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("HONEY_REQUIRE_ISOLATED_AGENT_DIR")),
+            Some(&Some(std::ffi::OsString::from("1")))
+        );
+    }
+
+    #[test]
+    fn legacy_pi_dir_guard_blocks_dot_pi_and_allows_honey_dir() {
+        let home = PathBuf::from(if cfg!(windows) {
+            r"C:\Users\alice"
+        } else {
+            "/home/alice"
+        });
+
+        assert!(super::is_inside_legacy_pi_dir(&home.join(".pi"), &home));
+        assert!(super::is_inside_legacy_pi_dir(
+            &home.join(".pi").join("agent"),
+            &home
+        ));
+        assert!(super::is_inside_legacy_pi_dir(
+            &home.join("foo").join("..").join(".pi").join("agent"),
+            &home
+        ));
+        if cfg!(windows) {
+            assert!(super::is_inside_legacy_pi_dir(
+                &home.join(".PI").join("Agent"),
+                &home
+            ));
+            assert!(!super::is_inside_legacy_pi_dir(
+                Path::new(r"C:\Users\alice\AppData\Roaming\Honey\pi-agent"),
+                &home
+            ));
+        } else {
+            assert!(!super::is_inside_legacy_pi_dir(
+                Path::new("/home/alice/.local/share/honey/pi-agent"),
+                &home
+            ));
+        }
+        assert!(!super::is_inside_legacy_pi_dir(
+            &home.join(".pi-backup"),
+            &home
+        ));
     }
 }
 
