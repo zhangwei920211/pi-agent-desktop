@@ -320,7 +320,7 @@ fn write_toml_atomic(path: &Path, file: &AdaptersFile) -> HoneyResult<()> {
     Ok(())
 }
 
-fn resolve_executable_candidate(executable: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_executable_candidate(executable: &str) -> Option<PathBuf> {
     let candidate = Path::new(executable);
     if candidate.components().count() > 1 || candidate.is_absolute() {
         return candidate.is_file().then(|| candidate.to_path_buf());

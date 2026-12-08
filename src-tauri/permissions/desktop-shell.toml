@@ -127,3 +127,23 @@ commands.allow = ["honey_ingest_local_docs"]
 identifier = "allow-honey-search-doc-chunks"
 description = "Allows hybrid FTS5 + sqlite-vec RRF search over indexed documentation chunks."
 commands.allow = ["honey_search_doc_chunks"]
+
+[[permission]]
+identifier = "allow-honey-fetch-web-doc-via-adapter"
+description = "Allows policy-gated web documentation retrieval and indexing via Tier-2 adapters."
+commands.allow = ["honey_fetch_web_doc_via_adapter"]
+
+[[permission]]
+identifier = "allow-honey-upsert-capability-tree"
+description = "Allows transactional hierarchical capability tree registration with FTS5 and vec0 sync."
+commands.allow = ["honey_upsert_capability_tree"]
+
+[[permission]]
+identifier = "allow-honey-query-capabilities"
+description = "Allows browsing or hybrid RRF searching capability nodes per software version."
+commands.allow = ["honey_query_capabilities"]
+
+[[permission]]
+identifier = "allow-honey-get-software-coverage-stats"
+description = "Allows querying zero-omission hierarchy and doc coverage metrics per software asset."
+commands.allow = ["honey_get_software_coverage_stats"]

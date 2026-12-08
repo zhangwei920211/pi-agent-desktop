@@ -127,6 +127,50 @@ async honeySearchDocChunks(softwareId: string, query: string, topK: number) : Pr
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Fetches web documentation via a policy-guarded Tier-2 adapter and indexes extracted chunks.
+ */
+async honeyFetchWebDocViaAdapter(input: WebDocFetchInput) : Promise<Result<IngestDocsStats, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_fetch_web_doc_via_adapter", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Upserts a hierarchical capability tree and keeps FTS5 + `sqlite-vec` indices synchronized.
+ */
+async honeyUpsertCapabilityTree(softwareId: string, nodes: CapabilityNodeInput[]) : Promise<Result<UpsertTreeStats, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_upsert_capability_tree", { softwareId, nodes }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Queries software capability nodes by parent filter and/or hybrid RRF search.
+ */
+async honeyQueryCapabilities(softwareId: string, query: string | null, parentId: string | null, topK: number | null) : Promise<Result<CapabilitySearchHit[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_query_capabilities", { softwareId, query, parentId, topK }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Returns hierarchy coverage and documentation completion statistics for a software version.
+ */
+async honeyGetSoftwareCoverageStats(softwareId: string) : Promise<Result<CoverageStats, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_get_software_coverage_stats", { softwareId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -156,6 +200,30 @@ export type AdapterKind = "scraper_adapter" | "browser_adapter" | "mcp_script_ho
  * Typed policy + adapters snapshot exposed to Honey settings UI.
  */
 export type AdaptersPolicySummary = { configPath: string; schemaVersion: number; tier1FixedDomains: string[]; adapters: AdapterConfig[] }
+/**
+ * Functional capability entry inside a software asset tree (domain model without SQLite attributes).
+ */
+export type CapabilityNode = { id: string; softwareId: string; parentId: string | null; nodeKind: NodeKind; name: string; uiaAutomationId: string | null; uiaControlType: string | null; uiaPath: string | null; shortcut: string | null; description: string; sourceKind: CapabilitySourceKind; verifiedLive: boolean; sortOrder: number }
+/**
+ * Input payload for upserting hierarchical capability nodes.
+ */
+export type CapabilityNodeInput = { id: string | null; parentId: string | null; nodeKind: NodeKind; name: string; uiaAutomationId: string | null; uiaControlType: string | null; uiaPath: string | null; shortcut: string | null; description: string; sourceKind: CapabilitySourceKind; verifiedLive: boolean; sortOrder: number }
+/**
+ * Hybrid capability search result pairing [`CapabilityNode`] with optional RRF, FTS5, and vector scores.
+ */
+export type CapabilitySearchHit = { node: CapabilityNode; rrfScore: number; ftsRank: number | null; vecRank: number | null; vecDistance: number | null }
+/**
+ * Knowledge provenance of a registered capability node.
+ */
+export type CapabilitySourceKind = "uia" | "doc" | "merged"
+/**
+ * Coverage telemetry quantifying "zero-omission" toolbar/option/sub-option registration.
+ */
+export type CoverageStats = { softwareId: string; totalNodes: number; topContainerCount: number; optionCount: number; subOptionCount: number; documentedCount: number; verifiedLiveCount: number; docChunkCount: number; coverageRatio: number }
+/**
+ * Tier-2 adapter families permitted for on-demand documentation retrieval.
+ */
+export type DocFetchAdapterKind = "scraper_adapter" | "browser_adapter"
 /**
  * Hybrid FTS5 + `sqlite-vec` documentation search hit fused with Reciprocal Rank Fusion.
  */
@@ -189,6 +257,10 @@ export type InstalledSoftwareCandidate = { displayName: string; version: string;
  */
 export type LocalDocEntry = { filePath: string; fileName: string; extension: string; sizeBytes: number; priorityRank: number; sourceGroup: string }
 /**
+ * Hierarchy level inside a software capability tree (`software_assets -> capability_nodes`).
+ */
+export type NodeKind = "ribbon_tab" | "toolbar" | "menu" | "group" | "option" | "sub_option" | "command"
+/**
  * Payload for registering or refreshing a target software asset.
  */
 export type RegisterSoftwareInput = { displayName: string; version: string; publisher: string | null; installDir: string | null; executablePath: string | null; docSourceTier: DocSourceTier | null; docSourceRef: string | null }
@@ -208,6 +280,14 @@ export type SoftwareAsset = { id: string; displayName: string; version: string; 
  * Discovery source for an installed Windows application candidate.
  */
 export type SoftwareSource = "registry" | "cua_list_apps" | "merged"
+/**
+ * Result counts returned after transactional capability tree upsert.
+ */
+export type UpsertTreeStats = { upsertedCount: number; ftsSynced: number; vecSynced: number }
+/**
+ * Request payload for fetching and indexing web documentation via a policy-guarded Tier-2 adapter.
+ */
+export type WebDocFetchInput = { softwareId: string; url: string; adapterKind: DocFetchAdapterKind; isThirdParty: boolean; userConsentedThirdParty: boolean; allowLargePayload: boolean }
 
 /** tauri-specta globals **/
 

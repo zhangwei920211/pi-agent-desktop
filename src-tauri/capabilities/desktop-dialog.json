@@ -41,6 +41,10 @@
     "allow-honey-set-practice-dir",
     "allow-honey-scan-local-docs",
     "allow-honey-ingest-local-docs",
-    "allow-honey-search-doc-chunks"
+    "allow-honey-search-doc-chunks",
+    "allow-honey-fetch-web-doc-via-adapter",
+    "allow-honey-upsert-capability-tree",
+    "allow-honey-query-capabilities",
+    "allow-honey-get-software-coverage-stats"
   ]
 }

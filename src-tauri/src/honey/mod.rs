@@ -3,6 +3,7 @@
 pub mod adapters;
 pub mod asset_repo;
 pub mod db;
+pub mod doc_fetch;
 pub mod doc_parser;
 pub mod doc_scanner;
 pub mod embedder;
@@ -10,6 +11,7 @@ pub mod error;
 pub mod hybrid_search;
 pub mod sidecar;
 pub mod software_scan;
+pub mod uia_crawler;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,8 +20,12 @@ use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, Builder};
 
 use adapters::{AdapterConfig, AdapterHealthReport, AdapterRegistry, AdaptersPolicySummary};
-use asset_repo::{AssetRepo, RegisterSoftwareInput, SoftwareAsset};
+use asset_repo::{
+    AssetRepo, CapabilityNodeInput, CapabilitySearchHit, CoverageStats, RegisterSoftwareInput,
+    SoftwareAsset, UpsertTreeStats,
+};
 use db::HoneyDb;
+use doc_fetch::{fetch_web_doc_via_adapter, AdapterWebFetcher, WebDocFetchInput, WebFetchPort};
 use doc_scanner::{scan_local_docs, secondary_doc_roots_for_asset, LocalDocEntry};
 use embedder::{Embedder, FastEmbedder};
 use error::{Clock, HoneyError, HoneyResult};
@@ -46,6 +52,7 @@ pub struct HoneyState {
     adapters: AdapterRegistry,
     assets: AssetRepo,
     embedder: Arc<dyn Embedder>,
+    web_fetcher: Arc<dyn WebFetchPort>,
 }
 
 impl HoneyState {
@@ -64,6 +71,7 @@ impl HoneyState {
         let sidecar = SidecarManager::from_app_paths(resource_dir);
         let assets = AssetRepo::new(db.clone(), Arc::clone(&clock));
         let embedder = FastEmbedder::arc(&honey_dir);
+        let web_fetcher = AdapterWebFetcher::arc();
         Ok(Self {
             data_dir: honey_dir,
             clock,
@@ -72,6 +80,7 @@ impl HoneyState {
             adapters,
             assets,
             embedder,
+            web_fetcher,
         })
     }
 
@@ -83,6 +92,7 @@ impl HoneyState {
         let sidecar = SidecarManager::new(SidecarResolveInput::default());
         let assets = AssetRepo::new(db.clone(), Arc::clone(&clock));
         let embedder = FastEmbedder::arc(&honey_dir);
+        let web_fetcher = AdapterWebFetcher::arc();
         Ok(Self {
             data_dir: honey_dir,
             clock,
@@ -91,6 +101,7 @@ impl HoneyState {
             adapters,
             assets,
             embedder,
+            web_fetcher,
         })
     }
 
@@ -120,6 +131,10 @@ impl HoneyState {
 
     pub fn embedder(&self) -> &Arc<dyn Embedder> {
         &self.embedder
+    }
+
+    pub fn web_fetcher(&self) -> &Arc<dyn WebFetchPort> {
+        &self.web_fetcher
     }
 
     pub fn foundation_info(&self) -> HoneyFoundationInfo {
@@ -251,6 +266,69 @@ pub async fn honey_search_doc_chunks(
     .await
 }
 
+/// Fetches web documentation via a policy-guarded Tier-2 adapter and indexes extracted chunks.
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_fetch_web_doc_via_adapter(
+    state: tauri::State<'_, HoneyState>,
+    input: WebDocFetchInput,
+) -> HoneyResult<IngestDocsStats> {
+    fetch_web_doc_via_adapter(
+        state.db(),
+        state.adapters(),
+        Arc::clone(state.embedder()),
+        Arc::clone(state.web_fetcher()),
+        input,
+    )
+    .await
+}
+
+/// Upserts a hierarchical capability tree and keeps FTS5 + `sqlite-vec` indices synchronized.
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_upsert_capability_tree(
+    state: tauri::State<'_, HoneyState>,
+    software_id: String,
+    nodes: Vec<CapabilityNodeInput>,
+) -> HoneyResult<UpsertTreeStats> {
+    state
+        .assets()
+        .upsert_capability_tree(Arc::clone(state.embedder()), &software_id, nodes)
+        .await
+}
+
+/// Queries software capability nodes by parent filter and/or hybrid RRF search.
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_query_capabilities(
+    state: tauri::State<'_, HoneyState>,
+    software_id: String,
+    query: Option<String>,
+    parent_id: Option<String>,
+    top_k: Option<u32>,
+) -> HoneyResult<Vec<CapabilitySearchHit>> {
+    state
+        .assets()
+        .query_capabilities(
+            Arc::clone(state.embedder()),
+            &software_id,
+            query.as_deref(),
+            parent_id.as_deref(),
+            top_k.unwrap_or(20),
+        )
+        .await
+}
+
+/// Returns hierarchy coverage and documentation completion statistics for a software version.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_get_software_coverage_stats(
+    state: tauri::State<'_, HoneyState>,
+    software_id: String,
+) -> HoneyResult<CoverageStats> {
+    state.assets().get_software_coverage_stats(&software_id)
+}
+
 /// Builds the typed `tauri-specta` registry for all Honey commands.
 pub fn specta_builder<R: tauri::Runtime>() -> Builder<R> {
     Builder::<R>::new().commands(collect_commands![
@@ -265,6 +343,10 @@ pub fn specta_builder<R: tauri::Runtime>() -> Builder<R> {
         honey_scan_local_docs,
         honey_ingest_local_docs,
         honey_search_doc_chunks,
+        honey_fetch_web_doc_via_adapter,
+        honey_upsert_capability_tree,
+        honey_query_capabilities,
+        honey_get_software_coverage_stats,
     ])
 }
 
@@ -349,5 +431,9 @@ mod tests {
         assert!(content.contains("honeyScanLocalDocs"));
         assert!(content.contains("honeyIngestLocalDocs"));
         assert!(content.contains("honeySearchDocChunks"));
+        assert!(content.contains("honeyFetchWebDocViaAdapter"));
+        assert!(content.contains("honeyUpsertCapabilityTree"));
+        assert!(content.contains("honeyQueryCapabilities"));
+        assert!(content.contains("honeyGetSoftwareCoverageStats"));
     }
 }

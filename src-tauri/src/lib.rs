@@ -1591,7 +1591,11 @@ pub fn run() {
             honey::honey_set_practice_dir,
             honey::honey_scan_local_docs,
             honey::honey_ingest_local_docs,
-            honey::honey_search_doc_chunks
+            honey::honey_search_doc_chunks,
+            honey::honey_fetch_web_doc_via_adapter,
+            honey::honey_upsert_capability_tree,
+            honey::honey_query_capabilities,
+            honey::honey_get_software_coverage_stats
         ])
         .setup(move |app| {
             let honey_app_data_dir = app
