@@ -1585,7 +1585,10 @@ pub fn run() {
             honey::honey_sidecar_health,
             honey::honey_list_adapters,
             honey::honey_check_adapter_health,
-            honey::honey_update_adapter_config
+            honey::honey_update_adapter_config,
+            honey::honey_scan_installed_software,
+            honey::honey_register_software,
+            honey::honey_set_practice_dir
         ])
         .setup(move |app| {
             let honey_app_data_dir = app

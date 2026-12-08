@@ -1,9 +1,11 @@
 #![deny(clippy::unwrap_used)]
 
 pub mod adapters;
+pub mod asset_repo;
 pub mod db;
 pub mod error;
 pub mod sidecar;
+pub mod software_scan;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,9 +14,11 @@ use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, Builder};
 
 use adapters::{AdapterConfig, AdapterHealthReport, AdapterRegistry, AdaptersPolicySummary};
+use asset_repo::{AssetRepo, RegisterSoftwareInput, SoftwareAsset};
 use db::HoneyDb;
 use error::{Clock, HoneyError, HoneyResult};
 use sidecar::{SidecarHealthReport, SidecarManager, SidecarResolveInput};
+use software_scan::{scan_installed_software, InstalledSoftwareCandidate, NoopCuaAppDiscovery};
 
 /// Runtime summary returned to verify the Honey backend foundation and IPC bindings.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -33,6 +37,7 @@ pub struct HoneyState {
     db: HoneyDb,
     sidecar: SidecarManager,
     adapters: AdapterRegistry,
+    assets: AssetRepo,
 }
 
 impl HoneyState {
@@ -49,12 +54,14 @@ impl HoneyState {
         let db = HoneyDb::open(&honey_dir, clock.as_ref())?;
         let adapters = AdapterRegistry::load_or_init(&app_data_dir)?;
         let sidecar = SidecarManager::from_app_paths(resource_dir);
+        let assets = AssetRepo::new(db.clone(), Arc::clone(&clock));
         Ok(Self {
             data_dir: honey_dir,
             clock,
             db,
             sidecar,
             adapters,
+            assets,
         })
     }
 
@@ -63,12 +70,14 @@ impl HoneyState {
         let db = HoneyDb::open_in_memory(clock.as_ref())?;
         let adapters = AdapterRegistry::load_or_init(&app_data_dir)?;
         let sidecar = SidecarManager::new(SidecarResolveInput::default());
+        let assets = AssetRepo::new(db.clone(), Arc::clone(&clock));
         Ok(Self {
             data_dir: app_data_dir.join("honey"),
             clock,
             db,
             sidecar,
             adapters,
+            assets,
         })
     }
 
@@ -90,6 +99,10 @@ impl HoneyState {
 
     pub fn adapters(&self) -> &AdapterRegistry {
         &self.adapters
+    }
+
+    pub fn assets(&self) -> &AssetRepo {
+        &self.assets
     }
 
     pub fn foundation_info(&self) -> HoneyFoundationInfo {
@@ -142,6 +155,36 @@ pub fn honey_update_adapter_config(
     state.adapters().update_adapter_config(config)
 }
 
+/// Scans installed Windows desktop software only when explicit user consent is granted.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_scan_installed_software(
+    authorized: bool,
+) -> HoneyResult<Vec<InstalledSoftwareCandidate>> {
+    scan_installed_software(authorized, &NoopCuaAppDiscovery)
+}
+
+/// Registers or updates a target software version in `software_assets`.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_register_software(
+    state: tauri::State<'_, HoneyState>,
+    input: RegisterSoftwareInput,
+) -> HoneyResult<SoftwareAsset> {
+    state.assets().register_software(input)
+}
+
+/// Validates and stores the user-authorized `practiceDir` (`可实操目录`) for a software asset.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_set_practice_dir(
+    state: tauri::State<'_, HoneyState>,
+    software_id: String,
+    dir_path: String,
+) -> HoneyResult<SoftwareAsset> {
+    state.assets().set_practice_dir(&software_id, &dir_path)
+}
+
 /// Builds the typed `tauri-specta` registry for all Honey commands.
 pub fn specta_builder<R: tauri::Runtime>() -> Builder<R> {
     Builder::<R>::new().commands(collect_commands![
@@ -150,6 +193,9 @@ pub fn specta_builder<R: tauri::Runtime>() -> Builder<R> {
         honey_list_adapters,
         honey_check_adapter_health,
         honey_update_adapter_config,
+        honey_scan_installed_software,
+        honey_register_software,
+        honey_set_practice_dir,
     ])
 }
 
@@ -228,5 +274,8 @@ mod tests {
         assert!(content.contains("honeyListAdapters"));
         assert!(content.contains("honeyCheckAdapterHealth"));
         assert!(content.contains("honeyUpdateAdapterConfig"));
+        assert!(content.contains("honeyScanInstalledSoftware"));
+        assert!(content.contains("honeyRegisterSoftware"));
+        assert!(content.contains("honeySetPracticeDir"));
     }
 }

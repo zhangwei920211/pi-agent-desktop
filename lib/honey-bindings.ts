@@ -61,6 +61,39 @@ async honeyUpdateAdapterConfig(config: AdapterConfig) : Promise<Result<AdaptersP
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Scans installed Windows desktop software only when explicit user consent is granted.
+ */
+async honeyScanInstalledSoftware(authorized: boolean) : Promise<Result<InstalledSoftwareCandidate[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_scan_installed_software", { authorized }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Registers or updates a target software version in `software_assets`.
+ */
+async honeyRegisterSoftware(input: RegisterSoftwareInput) : Promise<Result<SoftwareAsset, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_register_software", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Validates and stores the user-authorized `practiceDir` (`可实操目录`) for a software asset.
+ */
+async honeySetPracticeDir(softwareId: string, dirPath: string) : Promise<Result<SoftwareAsset, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_set_practice_dir", { softwareId, dirPath }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -91,6 +124,10 @@ export type AdapterKind = "scraper_adapter" | "browser_adapter" | "mcp_script_ho
  */
 export type AdaptersPolicySummary = { configPath: string; schemaVersion: number; tier1FixedDomains: string[]; adapters: AdapterConfig[] }
 /**
+ * Document acquisition provenance tier recorded on a registered software asset.
+ */
+export type DocSourceTier = "local" | "official" | "third_party_confirmed" | "uia_only"
+/**
  * Typed IPC-safe error enum shared across all Honey backend modules.
  */
 export type HoneyError = { code: "ConsentRequired"; details: string } | { code: "OutOfRegion"; details: string } | { code: "WindowLost"; details: string } | { code: "WindowMoved"; details: string } | { code: "SidecarUnavailable"; details: string } | { code: "ContractMismatch"; details: string } | { code: "AdapterDenied"; details: string } | { code: "AdapterUnavailable"; details: string } | { code: "Database"; details: string } | { code: "Io"; details: string } | { code: "InvalidInput"; details: string } | { code: "ChannelConflict"; details: string } | { code: "CircuitOpen"; details: string } | { code: "WorkflowState"; details: string } | { code: "Internal"; details: string }
@@ -99,6 +136,18 @@ export type HoneyError = { code: "ConsentRequired"; details: string } | { code: 
  */
 export type HoneyFoundationInfo = { productName: string; dataDir: string; unixMs: number }
 /**
+ * Initialization lifecycle stage gating access to Honey's 3 execution modes.
+ */
+export type InitStatus = "discovered" | "docs_ready" | "indexed" | "ready"
+/**
+ * Discovered Windows application candidate before user selection and persistence.
+ */
+export type InstalledSoftwareCandidate = { displayName: string; version: string; publisher: string | null; installDir: string | null; executablePath: string | null; source: SoftwareSource }
+/**
+ * Payload for registering or refreshing a target software asset.
+ */
+export type RegisterSoftwareInput = { displayName: string; version: string; publisher: string | null; installDir: string | null; executablePath: string | null; docSourceTier: DocSourceTier | null; docSourceRef: string | null }
+/**
  * IPC-safe health summary returned by `honey_sidecar_health`.
  */
 export type SidecarHealthReport = { available: boolean; binaryPath: string | null; uiaHelperPath: string | null; source: SidecarSource | null; driverVersion: string | null; contractVersion: string; expectedMcpProtocol: string; contractMatched: boolean; activeChildren: number; message: string }
@@ -106,6 +155,14 @@ export type SidecarHealthReport = { available: boolean; binaryPath: string | nul
  * Source tier that produced a resolved `cua-driver` binary path.
  */
 export type SidecarSource = "env_override" | "bundled_resource" | "workspace_release" | "workspace_debug"
+/**
+ * Registered software asset isolated uniquely by `(displayName, version)`.
+ */
+export type SoftwareAsset = { id: string; displayName: string; version: string; publisher: string | null; installDir: string | null; executablePath: string | null; practiceDir: string | null; docSourceTier: DocSourceTier; docSourceRef: string | null; initStatus: InitStatus; createdAt: string; updatedAt: string }
+/**
+ * Discovery source for an installed Windows application candidate.
+ */
+export type SoftwareSource = "registry" | "cua_list_apps" | "merged"
 
 /** tauri-specta globals **/
 

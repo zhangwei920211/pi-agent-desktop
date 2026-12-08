@@ -97,3 +97,18 @@ commands.allow = ["honey_check_adapter_health"]
 identifier = "allow-honey-update-adapter-config"
 description = "Allows the UI to update guard-validated Tier-2 adapter entries in adapters.toml."
 commands.allow = ["honey_update_adapter_config"]
+
+[[permission]]
+identifier = "allow-honey-scan-installed-software"
+description = "Allows consent-gated discovery of installed Windows applications."
+commands.allow = ["honey_scan_installed_software"]
+
+[[permission]]
+identifier = "allow-honey-register-software"
+description = "Allows registering target software versions into Honey's fixed asset registry."
+commands.allow = ["honey_register_software"]
+
+[[permission]]
+identifier = "allow-honey-set-practice-dir"
+description = "Allows binding a validated user-authorized practice directory to a software asset."
+commands.allow = ["honey_set_practice_dir"]

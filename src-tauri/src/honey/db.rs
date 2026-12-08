@@ -38,18 +38,104 @@ pub struct Migration {
     pub sql: &'static str,
 }
 
-/// Baseline M0 migrations establishing schema tracking and Honey metadata.
-pub const BASELINE_MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "001_foundation_baseline",
-    sql: r#"
-        CREATE TABLE IF NOT EXISTS honey_meta (
-            key TEXT PRIMARY KEY NOT NULL,
-            value TEXT NOT NULL,
-            updated_at_ms INTEGER NOT NULL
-        );
-    "#,
-}];
+/// Baseline M0/M1 migrations establishing schema tracking and fixed asset registry tables.
+pub const BASELINE_MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "001_foundation_baseline",
+        sql: r#"
+            CREATE TABLE IF NOT EXISTS honey_meta (
+                key TEXT PRIMARY KEY NOT NULL,
+                value TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+        "#,
+    },
+    Migration {
+        version: 2,
+        name: "002_m1_asset_registry",
+        sql: r#"
+            CREATE TABLE IF NOT EXISTS software_assets (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                version TEXT NOT NULL,
+                publisher TEXT,
+                install_dir TEXT,
+                executable_path TEXT,
+                practice_dir TEXT,
+                doc_source_tier TEXT NOT NULL,
+                doc_source_ref TEXT,
+                init_status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(display_name, version)
+            );
+
+            CREATE TABLE IF NOT EXISTS capability_nodes (
+                id TEXT PRIMARY KEY,
+                software_id TEXT NOT NULL REFERENCES software_assets(id) ON DELETE CASCADE,
+                parent_id TEXT REFERENCES capability_nodes(id) ON DELETE CASCADE,
+                node_kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                uia_automation_id TEXT,
+                uia_control_type TEXT,
+                uia_path TEXT,
+                shortcut TEXT,
+                description TEXT NOT NULL DEFAULT '',
+                source_kind TEXT NOT NULL,
+                verified_live INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_capability_nodes_software
+                ON capability_nodes(software_id);
+            CREATE INDEX IF NOT EXISTS idx_capability_nodes_parent
+                ON capability_nodes(parent_id);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS capability_nodes_fts USING fts5(
+                node_id UNINDEXED,
+                software_id UNINDEXED,
+                name,
+                uia_path,
+                description
+            );
+
+            CREATE TABLE IF NOT EXISTS doc_chunks (
+                id TEXT PRIMARY KEY,
+                software_id TEXT NOT NULL REFERENCES software_assets(id) ON DELETE CASCADE,
+                source_file TEXT NOT NULL,
+                section_path TEXT NOT NULL DEFAULT '',
+                chunk_index INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                content_hash TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_doc_chunks_software
+                ON doc_chunks(software_id);
+            CREATE INDEX IF NOT EXISTS idx_doc_chunks_hash
+                ON doc_chunks(software_id, content_hash);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(
+                chunk_id UNINDEXED,
+                software_id UNINDEXED,
+                section_path,
+                content
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_vec USING vec0(
+                chunk_id TEXT PRIMARY KEY,
+                software_id TEXT PARTITION KEY,
+                embedding float[384]
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS capability_nodes_vec USING vec0(
+                node_id TEXT PRIMARY KEY,
+                software_id TEXT PARTITION KEY,
+                embedding float[384]
+            );
+        "#,
+    },
+];
 
 /// Thread-safe handle to Honey's SQLite (`WAL + FTS5 + sqlite-vec`) database.
 #[derive(Clone)]
@@ -71,6 +157,7 @@ impl HoneyDb {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
+             PRAGMA recursive_triggers = ON;
              PRAGMA synchronous = NORMAL;
              PRAGMA busy_timeout = 5000;",
         )?;
@@ -89,6 +176,7 @@ impl HoneyDb {
         let mut conn = Connection::open_in_memory()?;
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
+             PRAGMA recursive_triggers = ON;
              PRAGMA busy_timeout = 5000;",
         )?;
         apply_migrations(&mut conn, clock, BASELINE_MIGRATIONS)?;
@@ -279,7 +367,7 @@ mod tests {
             Ok((journal, fk))
         });
         assert_eq!(check, Ok(("wal".to_owned(), 1)));
-        assert_eq!(db.applied_migration_versions(), Ok(vec![1]));
+        assert_eq!(db.applied_migration_versions(), Ok(vec![1, 2]));
 
         // Re-opening must keep existing migrations untouched (idempotent).
         drop(db);
@@ -287,7 +375,7 @@ mod tests {
             Ok(db) => db,
             Err(err) => panic!("HoneyDb::open reopen failed: {err}"),
         };
-        assert_eq!(reopened.applied_migration_versions(), Ok(vec![1]));
+        assert_eq!(reopened.applied_migration_versions(), Ok(vec![1, 2]));
     }
 
     #[test]
