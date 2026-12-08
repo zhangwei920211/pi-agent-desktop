@@ -30,8 +30,8 @@ use tauri_specta::{collect_commands, Builder};
 
 use adapters::{AdapterConfig, AdapterHealthReport, AdapterRegistry, AdaptersPolicySummary};
 use asset_repo::{
-    AssetRepo, CapabilityNodeInput, CapabilitySearchHit, CoverageStats, RegisterSoftwareInput,
-    SoftwareAsset, UpsertTreeStats,
+    AssetRepo, CapabilityNodeInput, CapabilitySearchHit, CoverageStats, InitStatus,
+    RegisterSoftwareInput, SoftwareAsset, UpsertTreeStats,
 };
 use cua_gateway::{CuaGateway, StdioCuaTransport};
 use db::HoneyDb;
@@ -348,6 +348,36 @@ pub fn honey_register_software(
     input: RegisterSoftwareInput,
 ) -> HoneyResult<SoftwareAsset> {
     state.assets().register_software(input)
+}
+
+/// Lists all registered target software assets and their onboarding readiness status.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_list_software(state: tauri::State<'_, HoneyState>) -> HoneyResult<Vec<SoftwareAsset>> {
+    state.assets().list_software()
+}
+
+/// Marks a target software asset `ready` after `practiceDir` (`可实操目录`) has been locked.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_complete_software_init(
+    state: tauri::State<'_, HoneyState>,
+    software_id: String,
+) -> HoneyResult<SoftwareAsset> {
+    let asset = state.assets().get_software(&software_id)?;
+    let has_practice_dir = asset
+        .practice_dir
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if !has_practice_dir {
+        return Err(HoneyError::ConsentRequired(
+            "practiceDir (可实操目录) must be set before unlocking Honey modes".to_owned(),
+        ));
+    }
+    state
+        .assets()
+        .set_init_status(&software_id, InitStatus::Ready)
 }
 
 /// Validates and stores the user-authorized `practiceDir` (`可实操目录`) for a software asset.
@@ -840,7 +870,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         honey_update_adapter_config,
         honey_scan_installed_software,
         honey_register_software,
+        honey_list_software,
         honey_set_practice_dir,
+        honey_complete_software_init,
         honey_scan_local_docs,
         honey_ingest_local_docs,
         honey_search_doc_chunks,
@@ -937,7 +969,9 @@ mod tests {
         assert!(content.contains("honeyUpdateAdapterConfig"));
         assert!(content.contains("honeyScanInstalledSoftware"));
         assert!(content.contains("honeyRegisterSoftware"));
+        assert!(content.contains("honeyListSoftware"));
         assert!(content.contains("honeySetPracticeDir"));
+        assert!(content.contains("honeyCompleteSoftwareInit"));
         assert!(content.contains("honeyScanLocalDocs"));
         assert!(content.contains("honeyIngestLocalDocs"));
         assert!(content.contains("honeySearchDocChunks"));

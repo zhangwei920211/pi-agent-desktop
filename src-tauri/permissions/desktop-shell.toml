@@ -217,3 +217,13 @@ commands.allow = ["honey_replay_workflow"]
 identifier = "allow-honey-cancel-replay"
 description = "Allows cancelling an active workflow replay run and unlocking the target region cleanly."
 commands.allow = ["honey_cancel_replay"]
+
+[[permission]]
+identifier = "allow-honey-list-software"
+description = "Allows listing registered software assets and their initialization state."
+commands.allow = ["honey_list_software"]
+
+[[permission]]
+identifier = "allow-honey-complete-software-init"
+description = "Allows marking a software asset ready after practiceDir is configured."
+commands.allow = ["honey_complete_software_init"]

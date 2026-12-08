@@ -11934,3 +11934,297 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .thinking-refusal-action:hover { background: var(--bg-hover); }
 .thinking-refusal-action:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
+/* Honey Desktop Automation Workspace (components/honey/*) */
+.honey-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+.honey-toggle-btn:hover { background: var(--bg-hover); }
+.honey-toggle-btn.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-panel));
+}
+.honey-toggle-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+.honey-workspace-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1050;
+  display: flex;
+  justify-content: flex-end;
+  background: color-mix(in srgb, #000 42%, transparent);
+}
+.honey-workspace-drawer {
+  display: flex;
+  flex-direction: column;
+  width: min(860px, 100vw);
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border-left: var(--hairline) solid var(--border);
+  box-shadow: var(--shadow-popover);
+}
+.honey-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: var(--hairline) solid var(--border);
+  background: var(--bg-panel);
+}
+.honey-header-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+}
+.honey-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px;
+}
+.honey-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.honey-card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-semibold);
+}
+.honey-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.honey-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.honey-label {
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+  font-weight: var(--fw-medium);
+}
+.honey-input,
+.honey-textarea,
+.honey-select {
+  width: 100%;
+  padding: 6px 9px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--fs-caption);
+  font-family: inherit;
+}
+.honey-textarea {
+  min-height: 84px;
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+.honey-input:focus-visible,
+.honey-textarea:focus-visible,
+.honey-select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.honey-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+.honey-btn:hover:not(:disabled) { background: var(--bg-hover); }
+.honey-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.honey-btn-primary {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+.honey-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 28%, var(--bg));
+}
+.honey-btn-danger {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  color: var(--danger);
+}
+.honey-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.honey-mode-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 11px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.honey-mode-tab:hover:not(:disabled) { background: var(--bg-hover); }
+.honey-mode-tab.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg-panel));
+}
+.honey-mode-tab:disabled { opacity: 0.5; cursor: not-allowed; }
+.honey-mode-tab-title {
+  font-size: var(--fs-small);
+  font-weight: var(--fw-semibold);
+}
+.honey-mode-tab-desc {
+  font-size: var(--fs-micro);
+  color: var(--text-muted);
+}
+.honey-step-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.honey-step-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  cursor: pointer;
+  user-select: none;
+}
+.honey-step-node:hover { background: var(--bg-hover); }
+.honey-step-node.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg));
+}
+.honey-step-node.is-done {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.honey-step-node.is-paused {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg));
+}
+.honey-step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: var(--hairline) solid var(--border);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+}
+.honey-step-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.honey-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: var(--hairline) solid var(--border);
+  border-radius: 999px;
+  font-size: var(--fs-micro);
+  color: var(--text-muted);
+}
+.honey-badge-accent {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+}
+.honey-badge-danger {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
+  color: var(--danger);
+}
+.honey-banner {
+  padding: 8px 11px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+}
+.honey-banner.is-error {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg));
+  color: var(--text);
+}
+.honey-mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  word-break: break-all;
+}
+.honey-explosion-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1150;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: color-mix(in srgb, #000 50%, transparent);
+}
+.honey-explosion-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(620px, 100%);
+  max-height: min(86vh, 760px);
+  overflow-y: auto;
+  padding: 16px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: var(--shadow-popover);
+}
+
+

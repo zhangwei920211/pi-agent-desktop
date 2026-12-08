@@ -85,11 +85,33 @@ async honeyRegisterSoftware(input: RegisterSoftwareInput) : Promise<Result<Softw
 }
 },
 /**
+ * Lists all registered target software assets and their onboarding readiness status.
+ */
+async honeyListSoftware() : Promise<Result<SoftwareAsset[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_list_software") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Validates and stores the user-authorized `practiceDir` (`可实操目录`) for a software asset.
  */
 async honeySetPracticeDir(softwareId: string, dirPath: string) : Promise<Result<SoftwareAsset, HoneyError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("honey_set_practice_dir", { softwareId, dirPath }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Marks a target software asset `ready` after `practiceDir` (`可实操目录`) has been locked.
+ */
+async honeyCompleteSoftwareInit(softwareId: string) : Promise<Result<SoftwareAsset, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_complete_software_init", { softwareId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

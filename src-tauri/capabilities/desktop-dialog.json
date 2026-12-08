@@ -59,6 +59,8 @@
     "allow-honey-list-workflows",
     "allow-honey-get-workflow-detail",
     "allow-honey-replay-workflow",
-    "allow-honey-cancel-replay"
+    "allow-honey-cancel-replay",
+    "allow-honey-list-software",
+    "allow-honey-complete-software-init"
   ]
 }

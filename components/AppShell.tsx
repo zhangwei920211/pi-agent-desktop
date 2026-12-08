@@ -27,6 +27,7 @@ const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer
 const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => m.FileExplorer), { ssr: false });
 const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => m.TasksView), { ssr: false });
 const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView), { ssr: false });
+const HoneyWorkspace = dynamic(() => import("./honey/HoneyWorkspace").then((m) => m.HoneyWorkspace), { ssr: false });
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
 import { SettingsPanel } from "./SettingsPanel";
 import { keepDocumentTitle } from "@/lib/document-title";
@@ -149,6 +150,7 @@ export function AppShell() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [desktopMode] = useState(() => isTauriDesktop());
+  const [honeyWorkspaceOpen, setHoneyWorkspaceOpen] = useState(false);
   const [persistedWorkspace] = useState(() => (
     desktopMode ? getPrefJson<PersistedWorkspace>(APP_PREF_KEYS.workspace) : null
   ));
@@ -2761,6 +2763,14 @@ export function AppShell() {
             </div>
           )}
           {!isMobile && renderProjectTrustWarning(false)}
+          <button
+            type="button"
+            className={`honey-toggle-btn${honeyWorkspaceOpen ? " is-active" : ""}`}
+            onClick={() => setHoneyWorkspaceOpen((open) => !open)}
+            title="打开 Honey 桌面自动化工作台"
+          >
+            Honey
+          </button>
           {!isMobile && showFilePanelToggle && renderMainFileToggle()}
           {/* Top panel dropdown — shared, only one active at a time */}
           {activeTopPanel && topPanelPos && (
@@ -3556,6 +3566,7 @@ export function AppShell() {
         onProjectTrustChanged={handleProjectTrustChanged}
       />
     )}
+    {honeyWorkspaceOpen && <HoneyWorkspace onClose={() => setHoneyWorkspaceOpen(false)} />}
     {/* After Settings, so it opens above it (z-index 1100 over 1000) when Settings › MCP asks for it. */}
     {projectTrustDialogOpen && projectTrustCwd && (
       <ProjectTrustDialog
