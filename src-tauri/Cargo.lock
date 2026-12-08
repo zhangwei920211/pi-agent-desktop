@@ -4549,6 +4549,7 @@ dependencies = [
  "dunce",
  "fastembed",
  "getrandom 0.3.4",
+ "image",
  "kreuzberg",
  "ksni",
  "libc",
@@ -4581,6 +4582,7 @@ dependencies = [
  "walkdir",
  "webview2-com",
  "window-vibrancy",
+ "windows 0.62.2",
  "windows-core 0.62.2",
  "winreg",
 ]

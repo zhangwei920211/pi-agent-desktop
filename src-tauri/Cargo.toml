@@ -19,6 +19,7 @@ anyhow = "1"
 dunce = "1"
 fastembed = { version = "7.8.1", default-features = false, features = ["onnx", "ort-download-binaries-rustls-tls", "hf-hub-rustls-tls", "fancy-regex"] }
 getrandom = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
 kreuzberg = { version = "4.10.4", features = ["pdf", "bundled-pdfium", "office", "excel", "html", "chunking"] }
 libc = "0.2"
 libchm = "0.3.1"
@@ -57,6 +58,14 @@ tauri-plugin-single-instance = "2"
 # Same versions wry already pulls in.
 webview2-com = "0.39"
 windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
 winreg = "0.55"
 
 [target.'cfg(target_os = "macos")'.dependencies]

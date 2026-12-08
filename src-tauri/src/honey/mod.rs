@@ -2,6 +2,7 @@
 
 pub mod adapters;
 pub mod asset_repo;
+pub mod cua_gateway;
 pub mod db;
 pub mod doc_fetch;
 pub mod doc_parser;
