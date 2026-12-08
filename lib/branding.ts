@@ -4,13 +4,13 @@
  * Keep this separate from the upstream package/repository names so syncing a
  * newer agegr/pi-web release cannot silently change the user-facing brand.
  */
-export const PRODUCT_NAME = "Pi Agent" as const;
+export const PRODUCT_NAME = "Honey" as const;
 
-import desktopPackage from "../src-tauri/pi-agent-desktop-package.json";
+import desktopPackage from "../src-tauri/pi-agent-desktop-package.json" with { type: "json" };
 
 /** Name and version of this packaged desktop distribution. */
-export const APP_DISTRIBUTION_NAME = "pi-agent-desktop" as const;
-export const APP_REPOSITORY = "abcwyc/pi-agent-desktop" as const;
+export const APP_DISTRIBUTION_NAME = "honey-desktop" as const;
+export const APP_REPOSITORY = "zhangwei920211/pi-agent-desktop" as const;
 export const APP_REPOSITORY_URL = `https://github.com/${APP_REPOSITORY}` as const;
 export const APP_RELEASES_URL = `${APP_REPOSITORY_URL}/releases` as const;
 export const APP_VERSION = desktopPackage.version;
