@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop-dialog",
   "description": "Allow native dialogs, clipboard, notifications, shell helpers, and tray/window lifecycle commands.",
-  "windows": ["main"],
+  "windows": ["main", "honey-region-picker"],
   "remote": {
     "urls": ["http://127.0.0.1:*/*"]
   },
@@ -45,6 +45,11 @@
     "allow-honey-fetch-web-doc-via-adapter",
     "allow-honey-upsert-capability-tree",
     "allow-honey-query-capabilities",
-    "allow-honey-get-software-coverage-stats"
+    "allow-honey-get-software-coverage-stats",
+    "allow-honey-open-region-picker",
+    "allow-honey-confirm-region-selection",
+    "allow-honey-clear-region-lock",
+    "allow-honey-get-active-region-lock",
+    "allow-honey-inspect-region-uia"
   ]
 }

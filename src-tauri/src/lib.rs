@@ -1595,7 +1595,12 @@ pub fn run() {
             honey::honey_fetch_web_doc_via_adapter,
             honey::honey_upsert_capability_tree,
             honey::honey_query_capabilities,
-            honey::honey_get_software_coverage_stats
+            honey::honey_get_software_coverage_stats,
+            honey::honey_open_region_picker,
+            honey::honey_confirm_region_selection,
+            honey::honey_clear_region_lock,
+            honey::honey_get_active_region_lock,
+            honey::honey_inspect_region_uia
         ])
         .setup(move |app| {
             let honey_app_data_dir = app

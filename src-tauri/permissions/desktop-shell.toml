@@ -147,3 +147,28 @@ commands.allow = ["honey_query_capabilities"]
 identifier = "allow-honey-get-software-coverage-stats"
 description = "Allows querying zero-omission hierarchy and doc coverage metrics per software asset."
 commands.allow = ["honey_get_software_coverage_stats"]
+
+[[permission]]
+identifier = "allow-honey-open-region-picker"
+description = "Allows opening Honey's transparent multi-monitor region selection overlay."
+commands.allow = ["honey_open_region_picker"]
+
+[[permission]]
+identifier = "allow-honey-confirm-region-selection"
+description = "Allows locking a selected screen region to the underlying external target window."
+commands.allow = ["honey_confirm_region_selection"]
+
+[[permission]]
+identifier = "allow-honey-clear-region-lock"
+description = "Allows clearing the active region lock and closing the overlay."
+commands.allow = ["honey_clear_region_lock"]
+
+[[permission]]
+identifier = "allow-honey-get-active-region-lock"
+description = "Allows querying the active hardware-bound window region lock."
+commands.allow = ["honey_get_active_region_lock"]
+
+[[permission]]
+identifier = "allow-honey-inspect-region-uia"
+description = "Allows inspecting clickable UIA controls contained inside the active region lock."
+commands.allow = ["honey_inspect_region_uia"]

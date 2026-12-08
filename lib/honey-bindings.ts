@@ -171,6 +171,61 @@ async honeyGetSoftwareCoverageStats(softwareId: string) : Promise<Result<Coverag
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Opens or focuses Honey's transparent multi-monitor Region Picker overlay (`WDA_EXCLUDEFROMCAPTURE`).
+ */
+async honeyOpenRegionPicker() : Promise<Result<null, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_open_region_picker") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Binds a dragged physical screen region to the underlying external HWND/PID and closes the overlay.
+ */
+async honeyConfirmRegionSelection(rect: ScreenRect) : Promise<Result<ActiveRegionLock, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_confirm_region_selection", { rect }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Clears the active hardware region lock and dismisses the transparent overlay if open.
+ */
+async honeyClearRegionLock() : Promise<Result<null, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_clear_region_lock") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Returns the active hardware region lock metadata, if a region is currently bound.
+ */
+async honeyGetActiveRegionLock() : Promise<Result<ActiveRegionLock | null, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_get_active_region_lock") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Inspects live UIA elements strictly within the bound `allowed_rect` for a given `lock_id`.
+ */
+async honeyInspectRegionUia(lockId: string) : Promise<Result<UiaElementSummary[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_inspect_region_uia", { lockId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -184,6 +239,10 @@ async honeyGetSoftwareCoverageStats(softwareId: string) : Promise<Result<Coverag
 
 /** user-defined types **/
 
+/**
+ * Active hardware-enforced window region lock bound to an external HWND and PID (`SPEC-M2` 3.1).
+ */
+export type ActiveRegionLock = { lockId: string; targetHwnd: number; targetPid: number; processName: string; windowTitle: string; allowedRect: ScreenRect; relativeRect: ScreenRect; dpiScale: number; lockedAt: string }
 /**
  * Individual configurable Tier-2 adapter entry stored in `%APPDATA%\Honey\adapters.toml`.
  */
@@ -265,6 +324,10 @@ export type NodeKind = "ribbon_tab" | "toolbar" | "menu" | "group" | "option" | 
  */
 export type RegisterSoftwareInput = { displayName: string; version: string; publisher: string | null; installDir: string | null; executablePath: string | null; docSourceTier: DocSourceTier | null; docSourceRef: string | null }
 /**
+ * Physical screen bounding box in Virtual Desktop pixel coordinates (`SPEC-M2` 3.1).
+ */
+export type ScreenRect = { x: number; y: number; width: number; height: number }
+/**
  * IPC-safe health summary returned by `honey_sidecar_health`.
  */
 export type SidecarHealthReport = { available: boolean; binaryPath: string | null; uiaHelperPath: string | null; source: SidecarSource | null; driverVersion: string | null; contractVersion: string; expectedMcpProtocol: string; contractMatched: boolean; activeChildren: number; message: string }
@@ -280,6 +343,10 @@ export type SoftwareAsset = { id: string; displayName: string; version: string; 
  * Discovery source for an installed Windows application candidate.
  */
 export type SoftwareSource = "registry" | "cua_list_apps" | "merged"
+/**
+ * Clickable UIA element summary constrained inside an [`ActiveRegionLock`].
+ */
+export type UiaElementSummary = { elementToken: string; name: string; role: string; automationId: string | null; bounds: ScreenRect; clickable: boolean }
 /**
  * Result counts returned after transactional capability tree upsert.
  */

@@ -12,12 +12,14 @@ pub mod error;
 pub mod harness;
 pub mod hybrid_search;
 pub mod region;
+pub mod region_picker;
 pub mod sidecar;
 pub mod software_scan;
 pub mod uia_crawler;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, Builder};
@@ -27,12 +29,19 @@ use asset_repo::{
     AssetRepo, CapabilityNodeInput, CapabilitySearchHit, CoverageStats, RegisterSoftwareInput,
     SoftwareAsset, UpsertTreeStats,
 };
+use cua_gateway::{CuaGateway, StdioCuaTransport};
 use db::HoneyDb;
 use doc_fetch::{fetch_web_doc_via_adapter, AdapterWebFetcher, WebDocFetchInput, WebFetchPort};
 use doc_scanner::{scan_local_docs, secondary_doc_roots_for_asset, LocalDocEntry};
 use embedder::{Embedder, FastEmbedder};
 use error::{Clock, HoneyError, HoneyResult};
+use harness::{Locked, RegionSession};
 use hybrid_search::{ingest_local_docs, search_doc_chunks, DocSearchHit, IngestDocsStats};
+use region::{ActiveRegionLock, ScreenRect, UiaElementSummary, WindowInspectorPort, WindowSnapshot};
+use region_picker::{
+    close_region_picker_window, compute_region_lock, inspect_region_uia_via_gateway,
+    open_region_picker_window, platform as region_platform,
+};
 use sidecar::{SidecarHealthReport, SidecarManager, SidecarResolveInput};
 use software_scan::{scan_installed_software, InstalledSoftwareCandidate, NoopCuaAppDiscovery};
 
@@ -56,6 +65,10 @@ pub struct HoneyState {
     assets: AssetRepo,
     embedder: Arc<dyn Embedder>,
     web_fetcher: Arc<dyn WebFetchPort>,
+    active_region: Arc<Mutex<Option<RegionSession<Locked>>>>,
+    cua_gateway: Arc<Mutex<Option<CuaGateway>>>,
+    cua_session_id: String,
+    window_inspector: Arc<dyn WindowInspectorPort>,
 }
 
 impl HoneyState {
@@ -84,6 +97,10 @@ impl HoneyState {
             assets,
             embedder,
             web_fetcher,
+            active_region: Arc::new(Mutex::new(None)),
+            cua_gateway: Arc::new(Mutex::new(None)),
+            cua_session_id: format!("honey-{}", uuid::Uuid::new_v4()),
+            window_inspector: region_platform::Win32WindowInspector::arc(),
         })
     }
 
@@ -105,6 +122,10 @@ impl HoneyState {
             assets,
             embedder,
             web_fetcher,
+            active_region: Arc::new(Mutex::new(None)),
+            cua_gateway: Arc::new(Mutex::new(None)),
+            cua_session_id: format!("honey-{}", uuid::Uuid::new_v4()),
+            window_inspector: region_platform::Win32WindowInspector::arc(),
         })
     }
 
@@ -138,6 +159,64 @@ impl HoneyState {
 
     pub fn web_fetcher(&self) -> &Arc<dyn WebFetchPort> {
         &self.web_fetcher
+    }
+
+    pub fn cua_session_id(&self) -> &str {
+        &self.cua_session_id
+    }
+
+    pub fn window_inspector(&self) -> &Arc<dyn WindowInspectorPort> {
+        &self.window_inspector
+    }
+
+    pub fn active_region_slot(&self) -> &Arc<Mutex<Option<RegionSession<Locked>>>> {
+        &self.active_region
+    }
+
+    pub fn active_region_lock(&self) -> HoneyResult<Option<ActiveRegionLock>> {
+        let guard = self.active_region.lock().map_err(|err| {
+            HoneyError::Internal(format!("active region lock mutex poisoned: {err}"))
+        })?;
+        Ok(guard.as_ref().map(|session| session.lock_ref().clone()))
+    }
+
+    pub fn confirm_region_lock_with_window(
+        &self,
+        rect: ScreenRect,
+        window: &WindowSnapshot,
+    ) -> HoneyResult<ActiveRegionLock> {
+        let lock = compute_region_lock(rect, window, self.clock())?;
+        let session = RegionSession::new().lock(lock.clone())?;
+        let mut guard = self.active_region.lock().map_err(|err| {
+            HoneyError::Internal(format!("active region lock mutex poisoned: {err}"))
+        })?;
+        *guard = Some(session);
+        Ok(lock)
+    }
+
+    pub fn clear_region_lock(&self) -> HoneyResult<()> {
+        let mut guard = self.active_region.lock().map_err(|err| {
+            HoneyError::Internal(format!("active region lock mutex poisoned: {err}"))
+        })?;
+        *guard = None;
+        Ok(())
+    }
+
+    pub fn ensure_cua_gateway(&self) -> HoneyResult<CuaGateway> {
+        let mut guard = self.cua_gateway.lock().map_err(|err| {
+            HoneyError::Internal(format!("cua gateway mutex poisoned: {err}"))
+        })?;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let transport = StdioCuaTransport::spawn(&self.sidecar)?;
+        let gateway = CuaGateway::new(
+            Arc::new(transport),
+            self.data_dir.join("captures"),
+            Arc::clone(&self.clock),
+        );
+        *guard = Some(gateway.clone());
+        Ok(gateway)
     }
 
     pub fn foundation_info(&self) -> HoneyFoundationInfo {
@@ -332,9 +411,78 @@ pub fn honey_get_software_coverage_stats(
     state.assets().get_software_coverage_stats(&software_id)
 }
 
+/// Opens or focuses Honey's transparent multi-monitor Region Picker overlay (`WDA_EXCLUDEFROMCAPTURE`).
+#[tauri::command]
+#[specta::specta]
+pub fn honey_open_region_picker<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> HoneyResult<()> {
+    open_region_picker_window(&app)
+}
+
+/// Binds a dragged physical screen region to the underlying external HWND/PID and closes the overlay.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_confirm_region_selection<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, HoneyState>,
+    rect: ScreenRect,
+) -> HoneyResult<ActiveRegionLock> {
+    close_region_picker_window(&app);
+    std::thread::sleep(Duration::from_millis(35));
+    let (cx, cy) = rect.center();
+    let target = region_platform::hit_test_target_window(cx, cy, std::process::id())?;
+    state.confirm_region_lock_with_window(rect, &target)
+}
+
+/// Clears the active hardware region lock and dismisses the transparent overlay if open.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_clear_region_lock<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: tauri::State<'_, HoneyState>,
+) -> HoneyResult<()> {
+    close_region_picker_window(&app);
+    state.clear_region_lock()
+}
+
+/// Returns the active hardware region lock metadata, if a region is currently bound.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_get_active_region_lock(
+    state: tauri::State<'_, HoneyState>,
+) -> HoneyResult<Option<ActiveRegionLock>> {
+    state.active_region_lock()
+}
+
+/// Inspects live UIA elements strictly within the bound `allowed_rect` for a given `lock_id`.
+#[tauri::command]
+#[specta::specta]
+pub fn honey_inspect_region_uia(
+    state: tauri::State<'_, HoneyState>,
+    lock_id: String,
+) -> HoneyResult<Vec<UiaElementSummary>> {
+    let lock = {
+        let mut guard = state.active_region_slot().lock().map_err(|err| {
+            HoneyError::Internal(format!("active region lock mutex poisoned: {err}"))
+        })?;
+        let session = guard.as_mut().ok_or_else(|| {
+            HoneyError::OutOfRegion("no active region lock is currently bound".to_owned())
+        })?;
+        if session.lock_ref().lock_id != lock_id.trim() {
+            return Err(HoneyError::InvalidInput(format!(
+                "lock_id `{lock_id}` does not match active region lock"
+            )));
+        }
+        session.reanchor_and_validate_window(state.window_inspector().as_ref())?;
+        session.lock_ref().clone()
+    };
+
+    let gateway = state.ensure_cua_gateway()?;
+    inspect_region_uia_via_gateway(&gateway, state.cua_session_id(), &lock)
+}
+
 /// Builds the typed `tauri-specta` registry for all Honey commands.
-pub fn specta_builder<R: tauri::Runtime>() -> Builder<R> {
-    Builder::<R>::new().commands(collect_commands![
+pub fn specta_builder() -> Builder<tauri::Wry> {
+    Builder::<tauri::Wry>::new().commands(collect_commands![
         honey_foundation_info,
         honey_sidecar_health,
         honey_list_adapters,
@@ -350,11 +498,16 @@ pub fn specta_builder<R: tauri::Runtime>() -> Builder<R> {
         honey_upsert_capability_tree,
         honey_query_capabilities,
         honey_get_software_coverage_stats,
+        honey_open_region_picker::<tauri::Wry>,
+        honey_confirm_region_selection::<tauri::Wry>,
+        honey_clear_region_lock::<tauri::Wry>,
+        honey_get_active_region_lock,
+        honey_inspect_region_uia,
     ])
 }
 
-/// Exports strongly typed TypeScript IPC bindings using the given Tauri runtime.
-pub fn export_bindings_for<R: tauri::Runtime>(path: &Path) -> HoneyResult<()> {
+/// Exports strongly typed TypeScript IPC bindings to the specified path.
+pub fn export_bindings(path: &Path) -> HoneyResult<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -363,14 +516,9 @@ pub fn export_bindings_for<R: tauri::Runtime>(path: &Path) -> HoneyResult<()> {
         .bigint(BigIntExportBehavior::Number)
         .header("/* eslint-disable */\n// @generated by tauri-specta — do not edit manually.\n");
 
-    specta_builder::<R>()
+    specta_builder()
         .export(formatter, path)
         .map_err(|err| HoneyError::Internal(format!("failed to export Honey bindings: {err}")))
-}
-
-/// Exports strongly typed TypeScript IPC bindings to the specified path.
-pub fn export_bindings(path: &Path) -> HoneyResult<()> {
-    export_bindings_for::<tauri::Wry>(path)
 }
 
 #[cfg(test)]
@@ -413,7 +561,7 @@ mod tests {
     #[test]
     fn export_honey_typescript_bindings() {
         let out_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../lib/honey-bindings.ts");
-        if let Err(err) = export_bindings_for::<tauri::test::MockRuntime>(&out_path) {
+        if let Err(err) = export_bindings(&out_path) {
             panic!("failed to export Honey TypeScript bindings: {err}");
         }
 
@@ -438,5 +586,10 @@ mod tests {
         assert!(content.contains("honeyUpsertCapabilityTree"));
         assert!(content.contains("honeyQueryCapabilities"));
         assert!(content.contains("honeyGetSoftwareCoverageStats"));
+        assert!(content.contains("honeyOpenRegionPicker"));
+        assert!(content.contains("honeyConfirmRegionSelection"));
+        assert!(content.contains("honeyClearRegionLock"));
+        assert!(content.contains("honeyGetActiveRegionLock"));
+        assert!(content.contains("honeyInspectRegionUia"));
     }
 }
