@@ -145,7 +145,8 @@ impl StdioCuaTransport {
     pub fn spawn(sidecar: &SidecarManager) -> HoneyResult<Self> {
         let resolution = sidecar.resolve_binary()?;
         let mut cmd = Command::new(&resolution.driver_exe);
-        cmd.stdin(Stdio::piped())
+        cmd.args(["mcp", "--direct"])
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         #[cfg(windows)]
@@ -1023,5 +1024,33 @@ mod tests {
             .expect("unknown rejects cleanly");
         assert!(!rejected.verified);
         assert!(!rejected.used_bounds_fallback);
+    }
+
+    #[test]
+    fn live_cua_driver_mcp_smoke_probe_and_list_windows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sidecar = SidecarManager::from_app_paths(None);
+        if sidecar.resolve_binary().is_err() {
+            return;
+        }
+
+        let health = sidecar.probe_health().expect("probe live cua-driver");
+        assert!(health.available && health.contract_matched);
+
+        let transport = StdioCuaTransport::spawn(&sidecar).expect("spawn cua-driver mcp --direct");
+        let gateway = CuaGateway::new(
+            Arc::new(transport),
+            dir.path().join("captures"),
+            Arc::new(FixedClock::new(1_700_000_002_000)),
+        );
+        let result = gateway
+            .call_tool("list_windows", serde_json::json!({}))
+            .expect("live list_windows via stdio MCP");
+        assert!(
+            result.get("windows").is_some(),
+            "expected windows array in list_windows output: {result:?}"
+        );
+        let terminated = sidecar.shutdown_all().expect("shutdown cua-driver sidecar");
+        assert!(terminated >= 1);
     }
 }

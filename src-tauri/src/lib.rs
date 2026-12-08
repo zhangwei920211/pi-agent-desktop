@@ -1600,7 +1600,9 @@ pub fn run() {
             honey::honey_confirm_region_selection,
             honey::honey_clear_region_lock,
             honey::honey_get_active_region_lock,
-            honey::honey_inspect_region_uia
+            honey::honey_inspect_region_uia,
+            honey::honey_execute_guarded_action,
+            honey::honey_invoke_ecosystem_bridge
         ])
         .setup(move |app| {
             let honey_app_data_dir = app

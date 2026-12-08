@@ -7,6 +7,7 @@ pub mod db;
 pub mod doc_fetch;
 pub mod doc_parser;
 pub mod doc_scanner;
+pub mod ecosystem_bridge;
 pub mod embedder;
 pub mod error;
 pub mod harness;
@@ -33,9 +34,14 @@ use cua_gateway::{CuaGateway, StdioCuaTransport};
 use db::HoneyDb;
 use doc_fetch::{fetch_web_doc_via_adapter, AdapterWebFetcher, WebDocFetchInput, WebFetchPort};
 use doc_scanner::{scan_local_docs, secondary_doc_roots_for_asset, LocalDocEntry};
+use ecosystem_bridge::{
+    invoke_ecosystem_bridge, ChannelCoordinator, CircuitBreaker, EcosystemBridgePort,
+    EcosystemBridgeReceipt, EcosystemBridgeRequest, ModalCheckPort,
+    ProcessEcosystemBridgeExecutor, Win32ModalCheck,
+};
 use embedder::{Embedder, FastEmbedder};
 use error::{Clock, HoneyError, HoneyResult};
-use harness::{Locked, RegionSession};
+use harness::{GuardedActionKind, GuardedActionReceipt, GuardedActionRequest, Locked, RegionSession};
 use hybrid_search::{ingest_local_docs, search_doc_chunks, DocSearchHit, IngestDocsStats};
 use region::{ActiveRegionLock, ScreenRect, UiaElementSummary, WindowInspectorPort, WindowSnapshot};
 use region_picker::{
@@ -69,6 +75,10 @@ pub struct HoneyState {
     cua_gateway: Arc<Mutex<Option<CuaGateway>>>,
     cua_session_id: String,
     window_inspector: Arc<dyn WindowInspectorPort>,
+    channel_coordinator: ChannelCoordinator,
+    circuit_breaker: CircuitBreaker,
+    modal_checker: Arc<dyn ModalCheckPort>,
+    bridge_executor: Arc<dyn EcosystemBridgePort>,
 }
 
 impl HoneyState {
@@ -101,6 +111,10 @@ impl HoneyState {
             cua_gateway: Arc::new(Mutex::new(None)),
             cua_session_id: format!("honey-{}", uuid::Uuid::new_v4()),
             window_inspector: region_platform::Win32WindowInspector::arc(),
+            channel_coordinator: ChannelCoordinator::new(),
+            circuit_breaker: CircuitBreaker::new(),
+            modal_checker: Win32ModalCheck::arc(),
+            bridge_executor: ProcessEcosystemBridgeExecutor::arc(),
         })
     }
 
@@ -126,6 +140,10 @@ impl HoneyState {
             cua_gateway: Arc::new(Mutex::new(None)),
             cua_session_id: format!("honey-{}", uuid::Uuid::new_v4()),
             window_inspector: region_platform::Win32WindowInspector::arc(),
+            channel_coordinator: ChannelCoordinator::new(),
+            circuit_breaker: CircuitBreaker::new(),
+            modal_checker: Win32ModalCheck::arc(),
+            bridge_executor: ProcessEcosystemBridgeExecutor::arc(),
         })
     }
 
@@ -217,6 +235,22 @@ impl HoneyState {
         );
         *guard = Some(gateway.clone());
         Ok(gateway)
+    }
+
+    pub fn channel_coordinator(&self) -> &ChannelCoordinator {
+        &self.channel_coordinator
+    }
+
+    pub fn circuit_breaker(&self) -> &CircuitBreaker {
+        &self.circuit_breaker
+    }
+
+    pub fn modal_checker(&self) -> &Arc<dyn ModalCheckPort> {
+        &self.modal_checker
+    }
+
+    pub fn bridge_executor(&self) -> &Arc<dyn EcosystemBridgePort> {
+        &self.bridge_executor
     }
 
     pub fn foundation_info(&self) -> HoneyFoundationInfo {
@@ -480,6 +514,107 @@ pub fn honey_inspect_region_uia(
     inspect_region_uia_via_gateway(&gateway, state.cua_session_id(), &lock)
 }
 
+/// Executes a single desktop action through Honey's 4-step hard bounds interceptor,
+/// Single-Writer Mutex, and 3-failure circuit breaker (`SPEC-M2` 3.2 & 3.3).
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_execute_guarded_action(
+    state: tauri::State<'_, HoneyState>,
+    request: GuardedActionRequest,
+) -> HoneyResult<GuardedActionReceipt> {
+    let honey = state.inner().clone();
+    tokio::task::spawn_blocking(move || execute_guarded_action_with_state(&honey, request))
+        .await
+        .map_err(|err| HoneyError::Internal(format!("guarded action worker failed: {err}")))?
+}
+
+fn execute_guarded_action_with_state(
+    honey: &HoneyState,
+    request: GuardedActionRequest,
+) -> HoneyResult<GuardedActionReceipt> {
+    let lock_snapshot = {
+        let guard = honey.active_region_slot().lock().map_err(|err| {
+            HoneyError::Internal(format!("active region lock mutex poisoned: {err}"))
+        })?;
+        let active = guard.as_ref().ok_or_else(|| {
+            HoneyError::OutOfRegion("no active region lock is currently bound".to_owned())
+        })?;
+        active.lock_ref().clone()
+    };
+
+    if request.lock_id.trim() != lock_snapshot.lock_id {
+        return Err(HoneyError::InvalidInput(format!(
+            "lock_id `{}` does not match active region lock `{}`",
+            request.lock_id, lock_snapshot.lock_id
+        )));
+    }
+
+    let mut session = RegionSession::new().lock(lock_snapshot.clone())?;
+    let gateway = honey.ensure_cua_gateway()?;
+
+    let matched_uia_element = match &request.action {
+        GuardedActionKind::InvokeElement { element_token } => {
+            let trimmed = element_token.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                let in_region = inspect_region_uia_via_gateway(
+                    &gateway,
+                    honey.cua_session_id(),
+                    &lock_snapshot,
+                )?;
+                in_region.into_iter().find(|el| el.element_token == trimmed)
+            }
+        }
+        _ => None,
+    };
+
+    let receipt = session.execute_coordinated_action(
+        honey.channel_coordinator(),
+        honey.circuit_breaker(),
+        honey.modal_checker().as_ref(),
+        &gateway,
+        honey.window_inspector().as_ref(),
+        honey.cua_session_id(),
+        &request,
+        matched_uia_element.as_ref(),
+    )?;
+
+    if let Ok(mut guard) = honey.active_region_slot().lock() {
+        if guard
+            .as_ref()
+            .is_some_and(|current| current.lock_ref().lock_id == session.lock_ref().lock_id)
+        {
+            *guard = Some(session);
+        }
+    }
+
+    Ok(receipt)
+}
+
+/// Invokes a whitelisted, user-audited closed-source native plugin/COM bridge command.
+#[tauri::command]
+#[specta::specta]
+pub async fn honey_invoke_ecosystem_bridge(
+    state: tauri::State<'_, HoneyState>,
+    request: EcosystemBridgeRequest,
+) -> HoneyResult<EcosystemBridgeReceipt> {
+    let honey = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        invoke_ecosystem_bridge(
+            honey.channel_coordinator(),
+            honey.circuit_breaker(),
+            honey.modal_checker().as_ref(),
+            honey.adapters(),
+            honey.bridge_executor().as_ref(),
+            honey.clock(),
+            &request,
+        )
+    })
+    .await
+    .map_err(|err| HoneyError::Internal(format!("ecosystem bridge worker failed: {err}")))?
+}
+
 /// Builds the typed `tauri-specta` registry for all Honey commands.
 pub fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new().commands(collect_commands![
@@ -503,6 +638,8 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
         honey_clear_region_lock::<tauri::Wry>,
         honey_get_active_region_lock,
         honey_inspect_region_uia,
+        honey_execute_guarded_action,
+        honey_invoke_ecosystem_bridge,
     ])
 }
 
@@ -591,5 +728,7 @@ mod tests {
         assert!(content.contains("honeyClearRegionLock"));
         assert!(content.contains("honeyGetActiveRegionLock"));
         assert!(content.contains("honeyInspectRegionUia"));
+        assert!(content.contains("honeyExecuteGuardedAction"));
+        assert!(content.contains("honeyInvokeEcosystemBridge"));
     }
 }

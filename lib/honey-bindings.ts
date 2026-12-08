@@ -226,6 +226,29 @@ async honeyInspectRegionUia(lockId: string) : Promise<Result<UiaElementSummary[]
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Executes a single desktop action through Honey's 4-step hard bounds interceptor,
+ * Single-Writer Mutex, and 3-failure circuit breaker (`SPEC-M2` 3.2 & 3.3).
+ */
+async honeyExecuteGuardedAction(request: GuardedActionRequest) : Promise<Result<GuardedActionReceipt, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_execute_guarded_action", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Invokes a whitelisted, user-audited closed-source native plugin/COM bridge command.
+ */
+async honeyInvokeEcosystemBridge(request: EcosystemBridgeRequest) : Promise<Result<EcosystemBridgeReceipt, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_invoke_ecosystem_bridge", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -292,6 +315,26 @@ export type DocSearchHit = { chunkId: string; softwareId: string; sourceFile: st
  */
 export type DocSourceTier = "local" | "official" | "third_party_confirmed" | "uia_only"
 /**
+ * Result receipt returned after audited `EcosystemBridge` execution.
+ */
+export type EcosystemBridgeReceipt = { adapterId: string; operation: string; targetHwnd: number; outputJson: string; completedAtMs: number }
+/**
+ * IPC payload for whitelisted closed-source native plugin/COM bridge invocation (`SPEC-M2` 3.3).
+ */
+export type EcosystemBridgeRequest = { adapterId: string; targetHwnd: number; operation: string; paramsJson: string; userAudited: boolean }
+/**
+ * Supported low-level desktop operations intercepted and verified by [`RegionSession<Locked>`].
+ */
+export type GuardedActionKind = { kind: "click"; x: number; y: number; button: string | null; count: number | null } | { kind: "double_click"; x: number; y: number } | { kind: "right_click"; x: number; y: number } | { kind: "drag"; from_x: number; from_y: number; to_x: number; to_y: number } | { kind: "scroll"; x: number; y: number; direction: string; amount: number } | { kind: "type_text"; text: string } | { kind: "hotkey"; keys: string[] } | { kind: "invoke_element"; element_token: string }
+/**
+ * Evidence-backed receipt produced after 4-step hard bounds validation + CUA execution.
+ */
+export type GuardedActionReceipt = { lockId: string; sessionId: string; allowedRect: ScreenRect; preCapture: ObservationPack; postCapture: ObservationPack; actionOutputJson: string; verification: VerificationEvaluation | null }
+/**
+ * Unified request payload accepted by `honey_execute_guarded_action` (`SPEC-M2` 3.3).
+ */
+export type GuardedActionRequest = { lockId: string; action: GuardedActionKind; verifyBoundsTolerancePx: number | null }
+/**
  * Typed IPC-safe error enum shared across all Honey backend modules.
  */
 export type HoneyError = { code: "ConsentRequired"; details: string } | { code: "OutOfRegion"; details: string } | { code: "WindowLost"; details: string } | { code: "WindowMoved"; details: string } | { code: "SidecarUnavailable"; details: string } | { code: "ContractMismatch"; details: string } | { code: "AdapterDenied"; details: string } | { code: "AdapterUnavailable"; details: string } | { code: "Database"; details: string } | { code: "Io"; details: string } | { code: "InvalidInput"; details: string } | { code: "ChannelConflict"; details: string } | { code: "CircuitOpen"; details: string } | { code: "WorkflowState"; details: string } | { code: "Internal"; details: string }
@@ -320,6 +363,10 @@ export type LocalDocEntry = { filePath: string; fileName: string; extension: str
  */
 export type NodeKind = "ribbon_tab" | "toolbar" | "menu" | "group" | "option" | "sub_option" | "command"
 /**
+ * Disk-backed screenshot evidence receipt following the `ObservationPack` contract (zero Base64).
+ */
+export type ObservationPack = { captureId: string; sessionId: string; filePath: string; sha256: string; width: number; height: number; croppedToRegion: boolean; capturedAtMs: number }
+/**
  * Payload for registering or refreshing a target software asset.
  */
 export type RegisterSoftwareInput = { displayName: string; version: string; publisher: string | null; installDir: string | null; executablePath: string | null; docSourceTier: DocSourceTier | null; docSourceRef: string | null }
@@ -334,7 +381,7 @@ export type SidecarHealthReport = { available: boolean; binaryPath: string | nul
 /**
  * Source tier that produced a resolved `cua-driver` binary path.
  */
-export type SidecarSource = "env_override" | "bundled_resource" | "workspace_release" | "workspace_debug"
+export type SidecarSource = "env_override" | "bundled_resource" | "workspace_release" | "workspace_debug" | "installed_local_app_data"
 /**
  * Registered software asset isolated uniquely by `(displayName, version)`.
  */
@@ -351,6 +398,10 @@ export type UiaElementSummary = { elementToken: string; name: string; role: stri
  * Result counts returned after transactional capability tree upsert.
  */
 export type UpsertTreeStats = { upsertedCount: number; ftsSynced: number; vecSynced: number }
+/**
+ * Conservative evaluation result of `verify_state` + `untrusted_source` fallback logic.
+ */
+export type VerificationEvaluation = { verified: boolean; usedBoundsFallback: boolean; untrustedSourceDetected: boolean; summary: string }
 /**
  * Request payload for fetching and indexing web documentation via a policy-guarded Tier-2 adapter.
  */

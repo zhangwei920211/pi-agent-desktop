@@ -172,3 +172,13 @@ commands.allow = ["honey_get_active_region_lock"]
 identifier = "allow-honey-inspect-region-uia"
 description = "Allows inspecting clickable UIA controls contained inside the active region lock."
 commands.allow = ["honey_inspect_region_uia"]
+
+[[permission]]
+identifier = "allow-honey-execute-guarded-action"
+description = "Allows executing desktop actions strictly through Honey's 4-step hard bounds interceptor."
+commands.allow = ["honey_execute_guarded_action"]
+
+[[permission]]
+identifier = "allow-honey-invoke-ecosystem-bridge"
+description = "Allows invoking audited, whitelisted EcosystemBridge adapters under Single-Writer Mutex."
+commands.allow = ["honey_invoke_ecosystem_bridge"]

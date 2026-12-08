@@ -50,6 +50,8 @@
     "allow-honey-confirm-region-selection",
     "allow-honey-clear-region-lock",
     "allow-honey-get-active-region-lock",
-    "allow-honey-inspect-region-uia"
+    "allow-honey-inspect-region-uia",
+    "allow-honey-execute-guarded-action",
+    "allow-honey-invoke-ecosystem-bridge"
   ]
 }

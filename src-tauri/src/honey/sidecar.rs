@@ -25,6 +25,7 @@ pub struct SidecarResolveInput {
     pub env_override: Option<PathBuf>,
     pub resource_dir: Option<PathBuf>,
     pub workspace_cua_root: Option<PathBuf>,
+    pub local_install_dir: Option<PathBuf>,
 }
 
 /// Source tier that produced a resolved `cua-driver` binary path.
@@ -37,6 +38,7 @@ pub enum SidecarSource {
     BundledResource,
     WorkspaceRelease,
     WorkspaceDebug,
+    InstalledLocalAppData,
 }
 
 /// Resolved `cua-driver` binary and optional elevated UIA helper sibling.
@@ -165,6 +167,18 @@ pub fn resolve_cua_driver_binary(input: &SidecarResolveInput) -> HoneyResult<Sid
         checked.push(debug);
     }
 
+    if let Some(local_dir) = &input.local_install_dir {
+        let installed = local_dir.join(driver_executable_name());
+        if installed.is_file() {
+            return Ok(SidecarResolution {
+                uia_helper_exe: sibling_uia_helper(&installed),
+                driver_exe: installed,
+                source: SidecarSource::InstalledLocalAppData,
+            });
+        }
+        checked.push(installed);
+    }
+
     let searched = if checked.is_empty() {
         "<no explicit sidecar roots configured>".to_owned()
     } else {
@@ -272,10 +286,17 @@ impl SidecarManager {
             .join("../../cua/libs/cua-driver")
             .canonicalize()
             .ok();
+        #[cfg(windows)]
+        let local_install_dir = std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|dir| PathBuf::from(dir).join("Programs/Cua/cua-driver/bin"));
+        #[cfg(not(windows))]
+        let local_install_dir = None;
         Self::new(SidecarResolveInput {
             env_override,
             resource_dir,
             workspace_cua_root,
+            local_install_dir,
         })
     }
 
@@ -422,6 +443,7 @@ mod tests {
             env_override: Some(env_bin.clone()),
             resource_dir: Some(dir.path().join("resources")),
             workspace_cua_root: Some(dir.path().join("workspace")),
+            local_install_dir: None,
         });
         assert!(matches!(r1, Ok(ref r) if r.driver_exe == env_bin && r.source == SidecarSource::EnvOverride));
 
@@ -430,6 +452,7 @@ mod tests {
             env_override: Some(dir.path().join("does-not-exist").join(exe_name)),
             resource_dir: Some(dir.path().join("resources")),
             workspace_cua_root: Some(dir.path().join("workspace")),
+            local_install_dir: None,
         });
         assert!(matches!(r_bad_override, Err(HoneyError::SidecarUnavailable(_))));
 
@@ -438,6 +461,7 @@ mod tests {
             env_override: None,
             resource_dir: Some(dir.path().join("resources")),
             workspace_cua_root: Some(dir.path().join("workspace")),
+            local_install_dir: None,
         });
         assert!(matches!(
             r2,
@@ -451,14 +475,33 @@ mod tests {
             env_override: None,
             resource_dir: Some(dir.path().join("empty-resources")),
             workspace_cua_root: Some(dir.path().join("workspace")),
+            local_install_dir: None,
         });
         assert!(matches!(r3, Ok(ref r) if r.driver_exe == rel_bin && r.source == SidecarSource::WorkspaceRelease));
+
+        // Priority 5: explicit LOCALAPPDATA Programs\Cua\cua-driver\bin fallback.
+        let local_bin_dir = dir.path().join("localappdata-bin");
+        let local_bin = local_bin_dir.join(exe_name);
+        if let Err(err) = std::fs::create_dir_all(&local_bin_dir) {
+            panic!("create_dir_all failed: {err}");
+        }
+        if let Err(err) = std::fs::write(&local_bin, b"stub") {
+            panic!("write local stub failed: {err}");
+        }
+        let r5 = resolve_cua_driver_binary(&SidecarResolveInput {
+            env_override: None,
+            resource_dir: Some(dir.path().join("empty-resources")),
+            workspace_cua_root: Some(dir.path().join("empty-workspace")),
+            local_install_dir: Some(local_bin_dir),
+        });
+        assert!(matches!(r5, Ok(ref r) if r.driver_exe == local_bin && r.source == SidecarSource::InstalledLocalAppData));
 
         // Negative control: empty explicit locations return SidecarUnavailable (never falls back to PATH).
         let r_none = resolve_cua_driver_binary(&SidecarResolveInput {
             env_override: None,
             resource_dir: Some(dir.path().join("empty-resources")),
             workspace_cua_root: Some(dir.path().join("empty-workspace")),
+            local_install_dir: Some(dir.path().join("empty-localappdata")),
         });
         assert!(matches!(r_none, Err(HoneyError::SidecarUnavailable(_))));
     }

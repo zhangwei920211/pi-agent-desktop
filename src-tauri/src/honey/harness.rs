@@ -1,4 +1,5 @@
 use crate::honey::cua_gateway::{CuaActionTarget, CuaGateway, ObservationPack, VerificationEvaluation};
+use crate::honey::ecosystem_bridge::{ChannelCoordinator, ChannelKind, CircuitBreaker, ModalCheckPort};
 use crate::honey::error::{HoneyError, HoneyResult};
 use crate::honey::region::{ActiveRegionLock, ScreenRect, UiaElementSummary, WindowInspectorPort, WindowSnapshot};
 
@@ -357,6 +358,50 @@ impl RegionSession<Locked> {
             verification,
         })
     }
+
+    /// Executes `execute_guarded_action` under per-target Single-Writer Mutex, modal check,
+    /// and 3-failure `CircuitBreaker` coordination with `EcosystemBridge`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_coordinated_action(
+        &mut self,
+        coordinator: &ChannelCoordinator,
+        breaker: &CircuitBreaker,
+        modal_checker: &dyn ModalCheckPort,
+        gateway: &CuaGateway,
+        inspector: &dyn WindowInspectorPort,
+        session_id: &str,
+        request: &GuardedActionRequest,
+        uia_element: Option<&UiaElementSummary>,
+    ) -> HoneyResult<GuardedActionReceipt> {
+        let hwnd = self.state.lock.target_hwnd;
+        let target_key = format!("hwnd:{hwnd}");
+        breaker.check_available(&target_key, ChannelKind::Cua)?;
+
+        if modal_checker.has_blocking_modal(hwnd)? {
+            return Err(HoneyError::ChannelConflict(format!(
+                "blocking modal dialog detected on hwnd={hwnd}; dismiss modal before CUA action"
+            )));
+        }
+
+        let _lease = coordinator.try_acquire(&target_key, ChannelKind::Cua)?;
+        match self.execute_guarded_action(gateway, inspector, session_id, request, uia_element) {
+            Ok(receipt) => {
+                breaker.record_success(&target_key, ChannelKind::Cua);
+                Ok(receipt)
+            }
+            Err(err) => {
+                if matches!(
+                    err,
+                    HoneyError::SidecarUnavailable(_)
+                        | HoneyError::WindowLost(_)
+                        | HoneyError::Internal(_)
+                ) {
+                    breaker.record_failure(&target_key, ChannelKind::Cua);
+                }
+                Err(err)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -632,5 +677,110 @@ mod tests {
             .reanchor_and_validate_window(&inspector)
             .expect_err("closed window must fail");
         assert!(matches!(closed_err, HoneyError::WindowLost(_)));
+    }
+
+    struct MockNoModal;
+    impl ModalCheckPort for MockNoModal {
+        fn has_blocking_modal(&self, _hwnd: u64) -> HoneyResult<bool> {
+            Ok(false)
+        }
+    }
+
+    struct FailingSidecarTransport {
+        calls: AtomicUsize,
+    }
+
+    impl CuaRpcTransport for FailingSidecarTransport {
+        fn send_request(
+            &self,
+            _method: &str,
+            _params: serde_json::Value,
+        ) -> HoneyResult<serde_json::Value> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(HoneyError::SidecarUnavailable("cua-driver timed out".to_owned()))
+        }
+    }
+
+    #[test]
+    fn coordinated_cua_respects_single_writer_lock_and_3_failure_circuit_breaker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let clock = Arc::new(FixedClock::new(1_700_000_000_000));
+        let failing_transport = Arc::new(FailingSidecarTransport {
+            calls: AtomicUsize::new(0),
+        });
+        let gateway = CuaGateway::new(
+            Arc::clone(&failing_transport) as Arc<dyn CuaRpcTransport>,
+            dir.path().join("captures"),
+            clock,
+        );
+        let inspector = MockInspector::new(Some(base_window()));
+        let coordinator = ChannelCoordinator::new();
+        let breaker = CircuitBreaker::new();
+        let mut session = RegionSession::new().lock(base_lock()).expect("lock");
+
+        let req = GuardedActionRequest {
+            lock_id: "lock-1".to_owned(),
+            action: GuardedActionKind::Click {
+                x: 200,
+                y: 180,
+                button: None,
+                count: None,
+            },
+            verify_bounds_tolerance_px: None,
+        };
+
+        // Holding EcosystemBridge lease conflicts with CUA immediately with 0 CUA calls.
+        let bridge_lease = coordinator
+            .try_acquire("hwnd:4097", ChannelKind::EcosystemBridge)
+            .expect("bridge lock");
+        let conflict = session
+            .execute_coordinated_action(
+                &coordinator,
+                &breaker,
+                &MockNoModal,
+                &gateway,
+                &inspector,
+                "sess-coord",
+                &req,
+                None,
+            )
+            .expect_err("must reject concurrent CUA");
+        assert!(matches!(conflict, HoneyError::ChannelConflict(_)));
+        assert_eq!(failing_transport.calls.load(Ordering::SeqCst), 0);
+        drop(bridge_lease);
+
+        // 3 consecutive driver timeouts trip the circuit breaker.
+        for attempt in 1..=3 {
+            let err = session
+                .execute_coordinated_action(
+                    &coordinator,
+                    &breaker,
+                    &MockNoModal,
+                    &gateway,
+                    &inspector,
+                    "sess-coord",
+                    &req,
+                    None,
+                )
+                .expect_err("expected sidecar failure");
+            assert!(matches!(err, HoneyError::SidecarUnavailable(_)));
+            assert_eq!(failing_transport.calls.load(Ordering::SeqCst), attempt);
+        }
+
+        // 4th attempt returns CircuitOpen without invoking CUA transport.
+        let fourth = session
+            .execute_coordinated_action(
+                &coordinator,
+                &breaker,
+                &MockNoModal,
+                &gateway,
+                &inspector,
+                "sess-coord",
+                &req,
+                None,
+            )
+            .expect_err("4th attempt must be blocked");
+        assert!(matches!(fourth, HoneyError::CircuitOpen(_)));
+        assert_eq!(failing_transport.calls.load(Ordering::SeqCst), 3);
     }
 }
