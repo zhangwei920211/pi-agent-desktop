@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  createDefaultHoneyBridgeInvoker,
+  dispatchGuardedAgentAction,
+  proposeNextPlanStep,
+  requestDriftSelfHeal,
+} from "@/lib/honey-agent-bridge";
 import {
   commands,
   type ActiveRegionLock,
@@ -36,6 +42,7 @@ export function HoneyWorkspace({ onClose }: HoneyWorkspaceProps) {
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const bridgeInvoker = useMemo(() => createDefaultHoneyBridgeInvoker(), []);
 
   const selectedSoftware =
     softwareList.find((sw) => sw.id === selectedSoftwareId) ?? softwareList[0] ?? null;
@@ -123,16 +130,14 @@ export function HoneyWorkspace({ onClose }: HoneyWorkspaceProps) {
     try {
       const cx = activeLock.allowedRect.x + Math.floor(activeLock.allowedRect.width / 2);
       const cy = activeLock.allowedRect.y + Math.floor(activeLock.allowedRect.height / 2);
-      const receipt = unwrapHoneyResult(
-        await commands.honeyExecuteGuardedAction({
-          lockId: activeLock.lockId,
-          action:
-            impulseText.trim().length > 0
-              ? { kind: "type_text", text: impulseText }
-              : { kind: "click", x: cx, y: cy, button: "left", count: 1 },
-          verifyBoundsTolerancePx: null,
-        }),
-      );
+      const receipt = await dispatchGuardedAgentAction(bridgeInvoker, {
+        lockId: activeLock.lockId,
+        action:
+          impulseText.trim().length > 0
+            ? { kind: "type_text", text: impulseText }
+            : { kind: "click", x: cx, y: cy, button: "left", count: 1 },
+        verifyBoundsTolerancePx: null,
+      });
       setImpulseReceipt(receipt);
     } catch (err) {
       setErrorMsg(formatHoneyError(err));
@@ -146,39 +151,7 @@ export function HoneyWorkspace({ onClose }: HoneyWorkspaceProps) {
     goal: string;
     uiaElements: UiaElementSummary[];
   }): Promise<DeepPlanProposedStep | null> => {
-    const hits = unwrapHoneyResult(
-      await commands.honeyQueryCapabilities(
-        args.softwareId,
-        args.goal || null,
-        null,
-        4,
-      ),
-    );
-    const matchedEl =
-      args.uiaElements.find(
-        (el) =>
-          args.goal.trim().length > 0 &&
-          el.name.toLowerCase().includes(args.goal.trim().toLowerCase()),
-      ) ?? args.uiaElements[0];
-
-    if (!matchedEl) {
-      return null;
-    }
-
-    const cap = hits[0]?.node ?? null;
-    return {
-      summaryTitle: cap ? `执行【${cap.name}】` : `点击【${matchedEl.name || matchedEl.role}】`,
-      capabilityNodeId: cap?.id ?? null,
-      actionKind: "click",
-      actionPayloadJson: JSON.stringify({
-        uiaToken: matchedEl.elementToken,
-        uiaName: matchedEl.name,
-        uiaAutomationId: matchedEl.automationId,
-        x: matchedEl.bounds.x + Math.floor(matchedEl.bounds.width / 2),
-        y: matchedEl.bounds.y + Math.floor(matchedEl.bounds.height / 2),
-      }),
-      confirmRequired: true,
-    };
+    return proposeNextPlanStep(bridgeInvoker, args);
   };
 
   const handleAgentHeal = async (args: {
@@ -187,35 +160,7 @@ export function HoneyWorkspace({ onClose }: HoneyWorkspaceProps) {
     reason: string;
     userConsent: boolean;
   }): Promise<WorkflowStepPatch | null> => {
-    if (!args.userConsent) {
-      throw new Error("未获得用户显式授权，禁止唤起 Agent 自愈。");
-    }
-    const lock = unwrapHoneyResult(await commands.honeyGetActiveRegionLock());
-    if (!lock || !args.pausedStep) {
-      return null;
-    }
-    const elements = unwrapHoneyResult(await commands.honeyInspectRegionUia(lock.lockId));
-    const replacement = elements.find((e) => e.clickable);
-    if (!replacement) {
-      return null;
-    }
-    return {
-      stepIndex: null,
-      summaryTitle: args.pausedStep.summaryTitle,
-      capabilityNodeId: null,
-      clearCapabilityNode: null,
-      actionKind: args.pausedStep.actionKind,
-      actionPayloadJson: JSON.stringify({
-        uiaToken: replacement.elementToken,
-        uiaName: replacement.name,
-        uiaAutomationId: replacement.automationId,
-        rx: replacement.bounds.x - lock.allowedRect.x + Math.floor(replacement.bounds.width / 2),
-        ry: replacement.bounds.y - lock.allowedRect.y + Math.floor(replacement.bounds.height / 2),
-      }),
-      beforeScreenshot: null,
-      afterScreenshot: null,
-      confirmRequired: null,
-    };
+    return requestDriftSelfHeal(bridgeInvoker, args);
   };
 
   return (
