@@ -1,5 +1,6 @@
 #![deny(clippy::unwrap_used)]
 
+pub mod db;
 pub mod error;
 
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use std::sync::Arc;
 use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, Builder};
 
+use db::HoneyDb;
 use error::{Clock, HoneyError, HoneyResult};
 
 /// Runtime summary returned to verify the Honey backend foundation and IPC bindings.
@@ -24,12 +26,28 @@ pub struct HoneyFoundationInfo {
 pub struct HoneyState {
     data_dir: PathBuf,
     clock: Arc<dyn Clock>,
+    db: HoneyDb,
 }
 
 impl HoneyState {
-    /// Creates a new Honey state anchored at the isolated Honey app-data directory.
-    pub fn new(data_dir: PathBuf, clock: Arc<dyn Clock>) -> Self {
-        Self { data_dir, clock }
+    /// Opens persistent Honey state anchored at the isolated Honey app-data directory.
+    pub fn open(data_dir: PathBuf, clock: Arc<dyn Clock>) -> HoneyResult<Self> {
+        let db = HoneyDb::open(&data_dir, clock.as_ref())?;
+        Ok(Self {
+            data_dir,
+            clock,
+            db,
+        })
+    }
+
+    /// Creates Honey state backed by an isolated in-memory database.
+    pub fn in_memory(data_dir: PathBuf, clock: Arc<dyn Clock>) -> HoneyResult<Self> {
+        let db = HoneyDb::open_in_memory(clock.as_ref())?;
+        Ok(Self {
+            data_dir,
+            clock,
+            db,
+        })
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -38,6 +56,10 @@ impl HoneyState {
 
     pub fn clock(&self) -> &dyn Clock {
         self.clock.as_ref()
+    }
+
+    pub fn db(&self) -> &HoneyDb {
+        &self.db
     }
 
     pub fn foundation_info(&self) -> HoneyFoundationInfo {
@@ -89,7 +111,10 @@ mod tests {
     #[test]
     fn clock_injection_produces_deterministic_timestamps() {
         let clock = Arc::new(FixedClock::new(1_700_000_000_000));
-        let state = HoneyState::new(PathBuf::from(r"C:\Honey\data"), clock.clone());
+        let state = match HoneyState::in_memory(PathBuf::from(r"C:\Honey\data"), clock.clone()) {
+            Ok(state) => state,
+            Err(err) => panic!("expected in-memory HoneyState to initialize: {err}"),
+        };
 
         let first = state.foundation_info();
         assert_eq!(first.product_name, "Honey");

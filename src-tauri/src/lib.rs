@@ -1589,10 +1589,26 @@ pub fn run() {
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("honey-fallback"))
                 .join("honey");
-            app.manage(honey::HoneyState::new(
-                honey_data_dir,
+            let honey_state = match honey::HoneyState::open(
+                honey_data_dir.clone(),
                 honey::error::SystemClock::arc(),
-            ));
+            ) {
+                Ok(state) => state,
+                Err(err) => {
+                    desktop_log(
+                        app.handle(),
+                        &format!(
+                            "honey db open failed at {}, using in-memory fallback: {err}",
+                            honey_data_dir.display()
+                        ),
+                    );
+                    honey::HoneyState::in_memory(
+                        honey_data_dir,
+                        honey::error::SystemClock::arc(),
+                    )?
+                }
+            };
+            app.manage(honey_state);
             desktop_log(
                 app.handle(),
                 &format!(
