@@ -31,6 +31,10 @@
     "allow-set-ui-theme",
     "allow-clear-app-cache",
     "allow-get-desktop-api-token",
-    "allow-honey-foundation-info"
+    "allow-honey-foundation-info",
+    "allow-honey-sidecar-health",
+    "allow-honey-list-adapters",
+    "allow-honey-check-adapter-health",
+    "allow-honey-update-adapter-config"
   ]
 }

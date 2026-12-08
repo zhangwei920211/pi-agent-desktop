@@ -29,6 +29,7 @@ tauri = { version = "2.10.2", features = ["tray-icon", "macos-private-api"] }
 tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+toml = "0.8"
 uuid = { version = "1", features = ["v4"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-clipboard-manager = "^2"

@@ -77,3 +77,23 @@ commands.allow = ["clear_app_cache"]
 identifier = "allow-honey-foundation-info"
 description = "Allows the UI to read Honey foundation directory and clock status."
 commands.allow = ["honey_foundation_info"]
+
+[[permission]]
+identifier = "allow-honey-sidecar-health"
+description = "Allows the UI to probe cua-driver sidecar binary path and contract health."
+commands.allow = ["honey_sidecar_health"]
+
+[[permission]]
+identifier = "allow-honey-list-adapters"
+description = "Allows the UI to read Tier-1 domains and Tier-2 adapters.toml entries."
+commands.allow = ["honey_list_adapters"]
+
+[[permission]]
+identifier = "allow-honey-check-adapter-health"
+description = "Allows the UI to check executable availability for a Tier-2 adapter."
+commands.allow = ["honey_check_adapter_health"]
+
+[[permission]]
+identifier = "allow-honey-update-adapter-config"
+description = "Allows the UI to update guard-validated Tier-2 adapter entries in adapters.toml."
+commands.allow = ["honey_update_adapter_config"]

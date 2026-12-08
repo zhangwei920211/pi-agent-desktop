@@ -17,6 +17,50 @@ async honeyFoundationInfo() : Promise<Result<HoneyFoundationInfo, HoneyError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * Resolves `cua-driver` without searching `PATH` and probes version + `CONTRACT_VERSION`.
+ */
+async honeySidecarHealth() : Promise<Result<SidecarHealthReport, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_sidecar_health") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lists Tier-1 locked domains and Tier-2 adapter configs loaded from `adapters.toml`.
+ */
+async honeyListAdapters() : Promise<Result<AdaptersPolicySummary, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_list_adapters") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Probes availability of an individual configured Tier-2 adapter executable.
+ */
+async honeyCheckAdapterHealth(adapterId: string) : Promise<Result<AdapterHealthReport, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_check_adapter_health", { adapterId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Validates Harness policy invariants and updates an adapter entry in `adapters.toml`.
+ */
+async honeyUpdateAdapterConfig(config: AdapterConfig) : Promise<Result<AdaptersPolicySummary, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_update_adapter_config", { config }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -31,6 +75,22 @@ async honeyFoundationInfo() : Promise<Result<HoneyFoundationInfo, HoneyError>> {
 /** user-defined types **/
 
 /**
+ * Individual configurable Tier-2 adapter entry stored in `%APPDATA%\Honey\adapters.toml`.
+ */
+export type AdapterConfig = { id: string; kind: AdapterKind; enabled: boolean; executable: string; args?: string[]; env?: Partial<{ [key in string]: string }>; requireUserAudit?: boolean; notes?: string }
+/**
+ * Runtime probe report for an individual Tier-2 adapter executable.
+ */
+export type AdapterHealthReport = { id: string; kind: AdapterKind; enabled: boolean; executable: string; resolvedPath: string | null; healthy: boolean; message: string }
+/**
+ * Supported Tier-2 adapter classes configured in `adapters.toml`.
+ */
+export type AdapterKind = "scraper_adapter" | "browser_adapter" | "mcp_script_host" | "ecosystem_bridge"
+/**
+ * Typed policy + adapters snapshot exposed to Honey settings UI.
+ */
+export type AdaptersPolicySummary = { configPath: string; schemaVersion: number; tier1FixedDomains: string[]; adapters: AdapterConfig[] }
+/**
  * Typed IPC-safe error enum shared across all Honey backend modules.
  */
 export type HoneyError = { code: "ConsentRequired"; details: string } | { code: "OutOfRegion"; details: string } | { code: "WindowLost"; details: string } | { code: "WindowMoved"; details: string } | { code: "SidecarUnavailable"; details: string } | { code: "ContractMismatch"; details: string } | { code: "AdapterDenied"; details: string } | { code: "AdapterUnavailable"; details: string } | { code: "Database"; details: string } | { code: "Io"; details: string } | { code: "InvalidInput"; details: string } | { code: "ChannelConflict"; details: string } | { code: "CircuitOpen"; details: string } | { code: "WorkflowState"; details: string } | { code: "Internal"; details: string }
@@ -38,6 +98,14 @@ export type HoneyError = { code: "ConsentRequired"; details: string } | { code: 
  * Runtime summary returned to verify the Honey backend foundation and IPC bindings.
  */
 export type HoneyFoundationInfo = { productName: string; dataDir: string; unixMs: number }
+/**
+ * IPC-safe health summary returned by `honey_sidecar_health`.
+ */
+export type SidecarHealthReport = { available: boolean; binaryPath: string | null; uiaHelperPath: string | null; source: SidecarSource | null; driverVersion: string | null; contractVersion: string; expectedMcpProtocol: string; contractMatched: boolean; activeChildren: number; message: string }
+/**
+ * Source tier that produced a resolved `cua-driver` binary path.
+ */
+export type SidecarSource = "env_override" | "bundled_resource" | "workspace_release" | "workspace_debug"
 
 /** tauri-specta globals **/
 

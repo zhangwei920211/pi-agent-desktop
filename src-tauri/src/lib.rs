@@ -1581,29 +1581,34 @@ pub fn run() {
             window_painted,
             set_ui_theme,
             clear_app_cache,
-            honey::honey_foundation_info
+            honey::honey_foundation_info,
+            honey::honey_sidecar_health,
+            honey::honey_list_adapters,
+            honey::honey_check_adapter_health,
+            honey::honey_update_adapter_config
         ])
         .setup(move |app| {
-            let honey_data_dir = app
+            let honey_app_data_dir = app
                 .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("honey-fallback"))
-                .join("honey");
+                .unwrap_or_else(|_| std::env::temp_dir().join("honey-fallback"));
+            let honey_resource_dir = app.path().resource_dir().ok();
             let honey_state = match honey::HoneyState::open(
-                honey_data_dir.clone(),
+                honey_app_data_dir.clone(),
                 honey::error::SystemClock::arc(),
+                honey_resource_dir,
             ) {
                 Ok(state) => state,
                 Err(err) => {
                     desktop_log(
                         app.handle(),
                         &format!(
-                            "honey db open failed at {}, using in-memory fallback: {err}",
-                            honey_data_dir.display()
+                            "honey state init failed at {}, using in-memory fallback: {err}",
+                            honey_app_data_dir.display()
                         ),
                     );
                     honey::HoneyState::in_memory(
-                        honey_data_dir,
+                        honey_app_data_dir,
                         honey::error::SystemClock::arc(),
                     )?
                 }
@@ -1727,6 +1732,14 @@ pub fn run() {
         }
         RunEvent::Exit => {
             desktop_log(app_handle, "exit");
+            if let Some(honey_state) = app_handle.try_state::<honey::HoneyState>() {
+                if let Err(err) = honey_state.sidecar().shutdown_all() {
+                    desktop_log(
+                        app_handle,
+                        &format!("honey sidecar shutdown error: {err}"),
+                    );
+                }
+            }
             #[cfg(target_os = "linux")]
             remove_instance_lock();
             if let Some(server) = app_handle.try_state::<DesktopServer>() {
