@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { isTauriDesktop } from "@/lib/desktop-updater";
 import {
   createDefaultHoneyBridgeInvoker,
   dispatchGuardedAgentAction,
@@ -42,6 +43,7 @@ export function HoneyWorkspace({ onClose }: HoneyWorkspaceProps) {
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [desktopRuntime] = useState(() => isTauriDesktop());
   const bridgeInvoker = useMemo(() => createDefaultHoneyBridgeInvoker(), []);
 
   const selectedSoftware =
@@ -62,6 +64,9 @@ export function HoneyWorkspace({ onClose }: HoneyWorkspaceProps) {
   }, []);
 
   useEffect(() => {
+    if (!desktopRuntime) {
+      return;
+    }
     let active = true;
     void (async () => {
       try {
@@ -100,7 +105,7 @@ export function HoneyWorkspace({ onClose }: HoneyWorkspaceProps) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [desktopRuntime]);
 
   const handleSelectSoftware = (nextId: string) => {
     setSelectedSoftwareId(nextId);
@@ -203,6 +208,11 @@ export function HoneyWorkspace({ onClose }: HoneyWorkspaceProps) {
         </div>
 
         <div className="honey-body">
+          {!desktopRuntime && (
+            <div className="honey-banner">
+              当前处于普通浏览器预览环境（未连接 Tauri 桌面内核）；完整扫描、区域框选、CUA 与 0-LLM 回放需在 Honey 桌面客户端内运行。
+            </div>
+          )}
           {errorMsg && <div className="honey-banner is-error">{errorMsg}</div>}
 
           <ModeSwitcher
