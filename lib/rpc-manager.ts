@@ -3,12 +3,14 @@ import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
 import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "fs";
-import { dirname, resolve } from "path";
+import { dirname, join, resolve } from "path";
 import { isDeepStrictEqual } from "util";
 import { validateAgentImages } from "./image-attachments";
 import { userImageDisplayText, userMessageImageCount } from "./user-image-display";
 import { cwdMissingError } from "./missing-cwd";
+import { recordUsage } from "./telemetry/store";
 import { invalidateModelsCache } from "./models-cache";
+import { createAppModelRuntime } from "./app-model-runtime";
 import { invalidateModelRuntimeWithExtensions } from "./model-runtime";
 import { llamaCppExtension } from "./pi-sdk-internals";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
@@ -94,6 +96,8 @@ import { createReadOnlyMcpPolicyExtension, createSubagentMcpPolicyExtension, isH
 import { createSubagentSkillsBinding } from "./subagent-skills";
 import { subagentPromptLoaderOptions } from "./subagent-prompt";
 import { isNestedToolExecutionEvent } from "./agent-event-wire";
+import { AgentEventLog, type LoggedAgentEvent } from "./agent-event-log";
+import type { AgentRunStateFields } from "./agent-run-state";
 import { collectStartupIssues, extensionErrorMessage, limitStartupNotices, type StartupIssue } from "./startup-issues";
 import { anyNoticeShown, collectLiveAssistantNotices, filterTranscriptNotices, readNoticeSettings, withSessionPrices } from "./transcript-notices-server";
 import {
@@ -137,7 +141,8 @@ export interface AgentEvent {
   [key: string]: unknown;
 }
 
-type EventListener = (event: AgentEvent) => void;
+/** `seq` is the event's number in the session's event log; replayed held requests have none. */
+type EventListener = (event: AgentEvent, seq?: number) => void;
 type AgentRunCompleteListener = (sessionId: string, outcome: AgentRunOutcome) => void;
 /** A blocking extension dialog (select / confirm / input / editor / custom) is waiting for the user. */
 type AttentionNeededListener = (sessionId: string, prompt: string) => void;
@@ -480,11 +485,24 @@ function isCompactionInProgressError(error: unknown): boolean {
 // Wraps AgentSession with the same interface the rest of the app expects
 // ============================================================================
 
+
+/**
+ * Commands a person chose to run, counted per day for "Send error reports and
+ * usage data" (lib/telemetry/). Status reads and dialog plumbing are left out.
+ */
+const COUNTED_COMMAND_TYPES = new Set([
+  "prompt", "steer", "follow_up", "abort", "bash", "compact", "fork", "fork_branch", "clone",
+  "navigate_tree", "set_model", "set_thinking_level", "set_tools", "set_session_name", "reload",
+  "set_auto_compaction", "set_auto_retry",
+]);
+
 export class AgentSessionWrapper {
   // A Set, not an array: an SSE stream unsubscribes from inside emit() when it
   // closes on session_shutdown, and splicing an array mid-iteration made the
   // next stream miss that same event.
   private listeners = new Set<EventListener>();
+  // Numbers every emitted event and keeps what a page reconnecting mid-run missed (lib/agent-event-log.ts).
+  private readonly eventLog = new AgentEventLog();
   private activeToolEvents = new Map<string, AgentEvent>();
   private pendingUiResponses = new Map<string, PendingUiResponse>();
   private pendingUiRequests = new Map<string, AgentEvent>();
@@ -696,6 +714,21 @@ export class AgentSessionWrapper {
   /** Explicit exit keeps its stream through cleanup, even when it starts during binding. */
   isExtensionShutdownRequested(): boolean {
     return this.extensionShutdownRequested;
+  }
+
+  /**
+   * What is under way, as the page reads it (lib/agent-run-state.ts): get_state and every event
+   * stream's `connected` frame send exactly this, so the two never describe a session differently.
+   */
+  runState(): AgentRunStateFields {
+    return {
+      isRunning: this.isRunning(),
+      isAgentRunActive: this.inner.isStreaming || (this.inner.isIdle === false && !this.inner.isCompacting),
+      isStreaming: this.inner.isStreaming,
+      isPromptRunning: this.pendingPromptCount > 0,
+      isCompacting: this.inner.isCompacting,
+      isBashRunning: this.inner.isBashRunning,
+    };
   }
 
   isRunning(): boolean {
@@ -1512,9 +1545,10 @@ export class AgentSessionWrapper {
     ) {
       for (const release of this.blockingUiWaiters) release();
     }
+    const seq = this.eventLog.append(event);
     for (const listener of this.listeners) {
       try {
-        listener(event);
+        listener(event, seq);
       } catch (error) {
         console.error(
           `[pi-web] failed to deliver ${event.type} event:`,
@@ -1598,21 +1632,44 @@ export class AgentSessionWrapper {
     cacheSessionPath(this.inner.sessionId, sessionFile);
   }
 
-  onEvent(listener: EventListener): () => void {
+  /**
+   * `replayHeld: false` is for a stream that resumes from the event log (eventsSince()): the page
+   * already has the dialogs, running tools and startup notices, so they are not told again.
+   */
+  onEvent(listener: EventListener, options: { replayHeld?: boolean } = {}): () => void {
     if (this.extensionShutdownComplete) {
       listener({ type: "session_ended", sessionId: this.sessionId });
       return () => {};
     }
     this.listeners.add(listener);
     this.lastUsedAt = Date.now();
+    if (options.replayHeld === false) return this.listenerRemover(listener);
     for (const event of this.pendingUiRequests.values()) listener(event);
     for (const event of this.activeToolEvents.values()) listener(event);
     for (const event of this.startupNotices ?? []) listener(event);
+    return this.listenerRemover(listener);
+  }
+
+  private listenerRemover(listener: EventListener): () => void {
     return () => {
       if (!this.listeners.delete(listener)) return;
       this.lastUsedAt = Date.now();
       if (this.listeners.size === 0) this.onUnwatchedCallback?.();
     };
+  }
+
+  /** The event log's name and last number, for a stream's `connected` frame. */
+  get eventEpoch(): string {
+    return this.eventLog.epoch;
+  }
+
+  get lastEventSeq(): number {
+    return this.eventLog.lastSeq;
+  }
+
+  /** The logged events after a page's last seen one, or null when it must start over from a snapshot. */
+  eventsSince(epoch: string, seq: number): LoggedAgentEvent[] | null {
+    return this.eventLog.since(epoch, seq);
   }
 
   onUnwatched(cb: () => void): void {
@@ -1699,6 +1756,7 @@ export class AgentSessionWrapper {
       this.lastCommandType = typeof type === "string" ? type : null;
       this.lastCommandAt = Date.now();
     }
+    if (COUNTED_COMMAND_TYPES.has(type)) recordUsage(`cmd.${type}`);
     const allowedDuringReplacement = COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT.has(type);
     if (this.sessionReplacement && !allowedDuringReplacement) {
       throw new Error("Session is being copied to a new session");
@@ -1973,11 +2031,9 @@ export class AgentSessionWrapper {
         return {
           sessionId: this.inner.sessionId,
           sessionFile: this.inner.sessionFile ?? "",
-          isStreaming: this.inner.isStreaming,
           streamingMessage: this.inner.agent.state?.streamingMessage,
-          isPromptRunning: this.pendingPromptCount > 0,
-          isBashRunning: this.inner.isBashRunning,
-          isCompacting: this.inner.isCompacting,
+          // isRunning, isAgentRunActive, isStreaming, isPromptRunning, isCompacting, isBashRunning.
+          ...this.runState(),
           autoCompactionEnabled: this.inner.autoCompactionEnabled,
           autoRetryEnabled: this.inner.autoRetryEnabled,
           steeringMode: this.inner.steeringMode,
@@ -2234,7 +2290,7 @@ export class AgentSessionWrapper {
         ));
         const active = new Set<string>(this.inner.getActiveToolNames());
         // The definition's description is not always what the model gets: `prepareLoadout`
-        // hooks rewrite the declared ones (codemode lists its nested tools and the MCP types).
+        // hooks rewrite the declared ones (codemode adds what a script's call resolves to).
         const declared = new Map((this.inner.agent.state?.tools ?? []).map((t) => [t.name, t.description]));
         // Active and callable, but requests leave the declaration out: codemode's "only" mode
         // does this to active `direct` tools. The set is private to pi 0.99's AgentSession.
@@ -2348,7 +2404,9 @@ export class AgentSessionWrapper {
         if (this.chatWorkspace) {
           throw new Error("Shell commands are unavailable in chats. Open a project to run one.");
         }
-        if (this.pendingPromptCount > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning) {
+        // isRunning(), the one definition of busy, rather than a second list of flags that can
+        // drift from it (it also covers a manual compaction's queued work).
+        if (this.isRunning()) {
           throw new Error("Cannot run a shell command while the session is busy");
         }
         const execution = this.inner.executeBash(
@@ -4022,7 +4080,6 @@ export async function startRpcSession(
   cwd: string | undefined,
   options: RpcSessionStartOptions = {},
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
-  const { initialModel, allowInitialModelFallback, thinkingLevel } = options;
   const requestedToolNames = options.toolNames === undefined
     ? undefined
     : validateSessionToolSelection(options.toolNames);
@@ -4045,6 +4102,28 @@ export async function startRpcSession(
     locks.set(sessionId, waiting);
     return waiting;
   }
+
+  // Hold the lock from here on: the start awaits (a chat's folder) before it can
+  // publish its own promise, and a second request for the same id in that gap
+  // (the page's event stream and a send) would otherwise build a second wrapper.
+  const reserved = startUnlockedRpcSession(sessionId, sessionFile, cwd, options, requestedToolNames);
+  locks.set(sessionId, reserved);
+  reserved.catch(() => {
+    if (locks.get(sessionId) === reserved) locks.delete(sessionId);
+  });
+  return reserved;
+}
+
+/** The start itself, run only under the lock `startRpcSession` holds for it. */
+async function startUnlockedRpcSession(
+  sessionId: string,
+  sessionFile: string,
+  cwd: string | undefined,
+  options: RpcSessionStartOptions,
+  requestedToolNames: ReturnType<typeof validateSessionToolSelection> | undefined,
+): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
+  const { initialModel, allowInitialModelFallback, thinkingLevel } = options;
+  const locks = getLocks();
 
   let sessionManager: SessionManager;
   if (sessionFile) {
@@ -4215,7 +4294,7 @@ export async function startRpcSession(
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
-      ...(parentModelRuntime ? { modelRuntime: parentModelRuntime } : {}),
+      modelRuntime: parentModelRuntime ?? await createAppModelRuntime({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") }),
       settingsManager,
       resourceLoaderOptions: subagentResources
         ? {

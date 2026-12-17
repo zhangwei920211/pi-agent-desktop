@@ -10,6 +10,7 @@ import { cwdMissingBody } from "@/lib/missing-cwd";
 import { tryHandleFixedQuery } from "@/lib/fixed-query-handler";
 import type { TaskRoute } from "@/lib/task-router";
 import type { TaskRole } from "@/lib/task-governance";
+import { recordUsage } from "@/lib/telemetry/store";
 
 const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
@@ -140,6 +141,7 @@ export async function POST(req: Request) {
 
     const result = await session.send(promptCommand);
     promptAccepted = promptCommand.type === "prompt";
+    recordUsage(chatWorkspace ? "session.new.chat" : "session.new.project");
 
     return NextResponse.json({
       success: true,
