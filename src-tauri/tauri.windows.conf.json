@@ -13,11 +13,13 @@
     "resources": [
       "resources/server",
       "resources/node",
+      "resources/bin",
+      "resources/com",
       "resources/component-versions.json"
     ],
     "windows": {
       "webviewInstallMode": {
-        "type": "downloadBootstrapper"
+        "type": "offlineInstaller"
       },
       "nsis": {
         "installerIcon": "icons/icon.ico",

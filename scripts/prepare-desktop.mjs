@@ -1,9 +1,10 @@
-import { access, chmod, copyFile, cp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
-import { constants, existsSync, readdirSync, rmSync } from "node:fs";
+import { access, chmod, copyFile, cp, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { constants, existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stageHoneyEngines } from "./stage-honey-engines.mjs";
 import { desktopTargetTriple } from "./desktop-platform.mjs";
 import { assertPayloadClean, findLocalConfigDirs, pruneLocalConfig } from "./packaged-payload.mjs";
 import { piPackageDirNames } from "./pi-packages.mjs";
@@ -16,6 +17,9 @@ const tauriTargetDir = join(rootDir, "src-tauri", "target");
 const serverResourcesDir = join(rootDir, "src-tauri", "resources", "server");
 const serverHelperDir = join(rootDir, "src-tauri", "resources", "Pi Agent Server.app");
 const nodeResourcesDir = join(rootDir, "src-tauri", "resources", "node");
+const binResourcesDir = join(rootDir, "src-tauri", "resources", "bin");
+
+export const HONEY_CUA_DRIVER_PATH_ENV = "HONEY_CUA_DRIVER_PATH";
 
 export const EXPECTED_NODE_MAJOR = 24;
 export const EXPECTED_NODE_MODULE_VERSION = 137;
@@ -111,6 +115,22 @@ async function plantPayloadCanary() {
   return true;
 }
 
+// NFT can follow a statically resolved homedir across Windows drives. Scope
+// the profile override to webpack and its children, never the packaged server.
+export function windowsBuildEnv(parent, home) {
+  const env = { ...parent };
+  const paths = {
+    HOME: home, USERPROFILE: home, PI_AGENT_HOME: home,
+    PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+    APPDATA: join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+  };
+  for (const key of Object.keys(env)) {
+    if (Object.hasOwn(paths, key.toUpperCase())) delete env[key];
+  }
+  return { ...env, ...paths };
+}
+
 async function runNextBuild() {
   const require = createRequire(import.meta.url);
   const nextBin = require.resolve("next/dist/bin/next", { paths: [rootDir] });
@@ -120,7 +140,8 @@ async function runNextBuild() {
   // The packaged server leaks its runtime config into spawned process trees
   // via __NEXT_PRIVATE_STANDALONE_CONFIG; JSON drops function values, so an
   // inherited build dies on `generateBuildId`. Always load config fresh.
-  const buildEnv = { ...process.env };
+  const home = process.platform === "win32" ? await mkdtemp(join(rootDir, ".desktop-home-")) : null;
+  const buildEnv = home ? windowsBuildEnv(process.env, home) : { ...process.env };
   delete buildEnv.__NEXT_PRIVATE_STANDALONE_CONFIG;
   delete buildEnv.__NEXT_PRIVATE_ORIGIN;
 
@@ -140,6 +161,8 @@ async function runNextBuild() {
       if (code === 0) resolve();
       else reject(new Error(`Next.js desktop build failed (${signal ?? `exit ${code}`}).`));
     });
+  }).finally(async () => {
+    if (home) await rm(home, { recursive: true, force: true });
   });
 }
 
@@ -167,6 +190,8 @@ async function clearTracedBuildOutput() {
   await remove(serverResourcesDir);
   await remove(serverHelperDir);
   await remove(nodeResourcesDir);
+  await clearDirectoryKeepingGitkeep(binResourcesDir);
+  removed.push(relative(rootDir, binResourcesDir));
 
   const profiles = new Set(["debug", "release"]);
   const removeProfileOutput = async (dir) => {
@@ -426,6 +451,135 @@ async function bundleNodeRuntime() {
   return { binaryPath, triple };
 }
 
+function isExistingFile(filePath) {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function driverExecutableName(platform) {
+  return platform === "win32" ? "cua-driver.exe" : "cua-driver";
+}
+
+function uiaHelperExecutableName(platform) {
+  return platform === "win32" ? "cua-driver-uia.exe" : "cua-driver-uia";
+}
+
+function findSiblingUiaHelper(driverExe, platform) {
+  const candidate = join(dirname(driverExe), uiaHelperExecutableName(platform));
+  return isExistingFile(candidate) ? candidate : null;
+}
+
+/**
+ * Resolves `cua-driver` deterministically from explicit locations (never blind `PATH`):
+ * 1. `HONEY_CUA_DRIVER_PATH`
+ * 2. `../cua/libs/cua-driver/rust/target/{release,debug}/cua-driver[.exe]`
+ * 3. `%LOCALAPPDATA%\Programs\Cua\cua-driver\bin\cua-driver[.exe]` (Windows)
+ */
+export function resolveCuaDriverSource({
+  env = process.env,
+  platform = process.platform,
+  workspaceCuaRoot = resolve(rootDir, "..", "cua", "libs", "cua-driver"),
+  localInstallDir,
+} = {}) {
+  const driverName = driverExecutableName(platform);
+  const checked = [];
+
+  const envOverride = env?.[HONEY_CUA_DRIVER_PATH_ENV]?.trim();
+  if (envOverride) {
+    if (isExistingFile(envOverride)) {
+      return {
+        driverExe: envOverride,
+        uiaHelperExe: findSiblingUiaHelper(envOverride, platform),
+        source: "env_override",
+      };
+    }
+    throw new Error(
+      `${HONEY_CUA_DRIVER_PATH_ENV} points to missing cua-driver binary: ${envOverride}`,
+    );
+  }
+
+  if (workspaceCuaRoot) {
+    for (const [profile, source] of [
+      ["release", "workspace_release"],
+      ["debug", "workspace_debug"],
+    ]) {
+      const candidate = join(workspaceCuaRoot, "rust", "target", profile, driverName);
+      if (isExistingFile(candidate)) {
+        return {
+          driverExe: candidate,
+          uiaHelperExe: findSiblingUiaHelper(candidate, platform),
+          source,
+        };
+      }
+      checked.push(candidate);
+    }
+  }
+
+  const resolvedLocalInstallDir =
+    localInstallDir ??
+    (platform === "win32" && env?.LOCALAPPDATA?.trim()
+      ? join(env.LOCALAPPDATA.trim(), "Programs", "Cua", "cua-driver", "bin")
+      : null);
+  if (resolvedLocalInstallDir) {
+    const installed = join(resolvedLocalInstallDir, driverName);
+    if (isExistingFile(installed)) {
+      return {
+        driverExe: installed,
+        uiaHelperExe: findSiblingUiaHelper(installed, platform),
+        source: "installed_local_appdata",
+      };
+    }
+    checked.push(installed);
+  }
+
+  const searched = checked.length > 0 ? checked.join(", ") : "<no explicit sidecar roots configured>";
+  throw new Error(
+    `Missing cua-driver sidecar binary in explicit locations (PATH lookup forbidden): ${searched}`,
+  );
+}
+
+async function clearDirectoryKeepingGitkeep(dir) {
+  await mkdir(dir, { recursive: true });
+  let entries = [];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name === ".gitkeep") continue;
+    await rm(join(dir, entry.name), { recursive: true, force: true });
+  }
+}
+
+export async function bundleSidecarBinaries({
+  destDir = binResourcesDir,
+  ...resolveOptions
+} = {}) {
+  const resolution = resolveCuaDriverSource(resolveOptions);
+  await clearDirectoryKeepingGitkeep(destDir);
+
+  const driverPath = join(destDir, basename(resolution.driverExe));
+  await copyFile(resolution.driverExe, driverPath);
+  await chmod(driverPath, 0o755);
+
+  let uiaHelperPath = null;
+  if (resolution.uiaHelperExe) {
+    uiaHelperPath = join(destDir, basename(resolution.uiaHelperExe));
+    await copyFile(resolution.uiaHelperExe, uiaHelperPath);
+    await chmod(uiaHelperPath, 0o755);
+  }
+
+  return {
+    driverPath,
+    uiaHelperPath,
+    source: resolution.source,
+  };
+}
+
 export async function prepareDesktop() {
   assertNodePtyAbiCompatible();
   await clearTracedBuildOutput();
@@ -482,12 +636,21 @@ export async function prepareDesktop() {
   }
 
   const { binaryPath: nodeBinary, triple } = await bundleNodeRuntime();
+  const windows = process.platform === "win32";
+  if (windows) {
+    await clearDirectoryKeepingGitkeep(binResourcesDir);
+    await stageHoneyEngines(binResourcesDir);
+  }
+  const { driverPath: sidecarBinary, source: sidecarSource } = windows
+    ? { driverPath: join(binResourcesDir, "cua-driver.exe"), source: "pinned release" }
+    : await bundleSidecarBinaries();
 
   // Last gate before `tauri build` runs: nothing in the staged payload may carry
   // this checkout's own configuration or credentials.
   await assertPayloadClean(join(rootDir, "src-tauri", "resources"), { label: "src-tauri/resources" });
   console.log(`Desktop server staged at ${serverResourcesDir}`);
   console.log(`Node runtime staged at ${nodeBinary} (${triple})`);
+  console.log(`CUA sidecar staged at ${sidecarBinary} (${sidecarSource})`);
 }
 
 const isDirectRun =

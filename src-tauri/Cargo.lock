@@ -4548,6 +4548,7 @@ version = "0.9.0"
 dependencies = [
  "anyhow",
  "dunce",
+ "encoding_rs",
  "fastembed",
  "getrandom 0.3.4",
  "image",

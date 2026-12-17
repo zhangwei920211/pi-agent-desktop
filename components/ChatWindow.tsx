@@ -330,7 +330,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
 
   const {
     loading, error, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
-    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
+    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, missingModelCredentials, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId, summarizationRetry, automation, handleSetAutomation,
     isCompacting, compactError, compactNotice, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
@@ -1220,6 +1220,12 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       modelNames={modelNames}
       modelList={modelList}
       modelError={modelError}
+      missingModelCredentials={missingModelCredentials}
+      onConfigureProvider={onOpenSettings
+        ? () => displayModelValue
+          ? openModelSettings(displayModelValue.provider, displayModelValue.modelId)
+          : onOpenSettings("models")
+        : onOpenModelsConfig}
       workspaceUnavailable={workspaceUnavailable}
       onRecheckWorkspace={onRecheckWorkspace}
       modelScopeWarnings={modelScopeWarnings}

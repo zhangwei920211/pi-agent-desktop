@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
@@ -117,42 +118,142 @@ impl Drop for ChannelLease {
 }
 
 /// Per-target consecutive-failure circuit breaker halting execution on the 3rd failure (`SPEC-M2` 2).
-#[derive(Clone, Default)]
+const DEFAULT_BREAKER_COOLDOWN_MS: i64 = 30_000;
+const DEFAULT_BREAKER_PROBE_TIMEOUT_MS: i64 = 30_000;
+const ECOSYSTEM_BRIDGE_TIMEOUT_MS: u64 = 30_000;
+
+#[derive(Debug, Clone, Copy)]
+enum CircuitState {
+    Closed {
+        failures: u32,
+    },
+    Open {
+        opened_at_ms: i64,
+        failures: u32,
+    },
+    HalfOpen {
+        probe_started_at_ms: i64,
+        failures: u32,
+    },
+}
+
+impl CircuitState {
+    fn failures(self) -> u32 {
+        match self {
+            Self::Closed { failures }
+            | Self::Open { failures, .. }
+            | Self::HalfOpen { failures, .. } => failures,
+        }
+    }
+}
+
+/// Per-target consecutive-failure circuit breaker (`MAX_CONSECUTIVE_FAILURES = 3`) with cooldown,
+/// single-flight half-open probe, and probe timeout returning to Open (`R11`).
+#[derive(Clone)]
 pub struct CircuitBreaker {
-    failures: Arc<Mutex<HashMap<(String, ChannelKind), u32>>>,
+    failures: Arc<Mutex<HashMap<(String, ChannelKind), CircuitState>>>,
+    clock: Arc<dyn Clock>,
+}
+
+impl Default for CircuitBreaker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl CircuitBreaker {
     pub fn new() -> Self {
+        Self::with_clock(crate::honey::error::SystemClock::arc())
+    }
+
+    pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
         Self {
             failures: Arc::new(Mutex::new(HashMap::new())),
+            clock,
         }
     }
 
     pub fn check_available(&self, target_key: &str, channel: ChannelKind) -> HoneyResult<()> {
-        let guard = self.failures.lock().map_err(|err| {
+        let now_ms = self.clock.now_unix_ms();
+        self.check_available_at(target_key, channel, now_ms)
+    }
+
+    pub fn check_available_at(
+        &self,
+        target_key: &str,
+        channel: ChannelKind,
+        now_ms: i64,
+    ) -> HoneyResult<()> {
+        let mut guard = self.failures.lock().map_err(|err| {
             HoneyError::Internal(format!("circuit breaker mutex poisoned: {err}"))
         })?;
-        let count = guard
-            .get(&(target_key.trim().to_owned(), channel))
-            .copied()
-            .unwrap_or(0);
-        if count >= MAX_CONSECUTIVE_FAILURES {
-            return Err(HoneyError::CircuitOpen(format!(
-                "channel `{channel}` tripped after {count} consecutive failures on `{target_key}`; stopping without further retries"
-            )));
+        let key = (target_key.trim().to_owned(), channel);
+        let Some(entry) = guard.get_mut(&key) else {
+            return Ok(());
+        };
+        match *entry {
+            CircuitState::Closed { .. } => Ok(()),
+            CircuitState::Open {
+                opened_at_ms,
+                failures,
+            } => {
+                if now_ms.saturating_sub(opened_at_ms) >= DEFAULT_BREAKER_COOLDOWN_MS {
+                    // Half-open: allow exactly one probe; timeout or failure re-opens immediately.
+                    *entry = CircuitState::HalfOpen {
+                        probe_started_at_ms: now_ms,
+                        failures,
+                    };
+                    return Ok(());
+                }
+                Err(HoneyError::CircuitOpen(format!(
+                    "channel `{channel}` tripped after {failures} consecutive failures on `{target_key}`; wait for cooldown or reset"
+                )))
+            }
+            CircuitState::HalfOpen {
+                probe_started_at_ms,
+                failures,
+            } => {
+                if now_ms.saturating_sub(probe_started_at_ms) >= DEFAULT_BREAKER_PROBE_TIMEOUT_MS {
+                    *entry = CircuitState::Open {
+                        opened_at_ms: now_ms,
+                        failures,
+                    };
+                    return Err(HoneyError::CircuitOpen(format!(
+                        "channel `{channel}` half-open probe timed out on `{target_key}`; circuit re-opened"
+                    )));
+                }
+                Err(HoneyError::CircuitOpen(format!(
+                    "channel `{channel}` half-open probe already in progress on `{target_key}`"
+                )))
+            }
         }
-        Ok(())
     }
 
     pub fn record_failure(&self, target_key: &str, channel: ChannelKind) -> u32 {
+        let now_ms = self.clock.now_unix_ms();
+        self.record_failure_at(target_key, channel, now_ms)
+    }
+
+    pub fn record_failure_at(&self, target_key: &str, channel: ChannelKind, now_ms: i64) -> u32 {
         match self.failures.lock() {
             Ok(mut guard) => {
                 let entry = guard
                     .entry((target_key.trim().to_owned(), channel))
-                    .or_insert(0);
-                *entry = entry.saturating_add(1);
-                *entry
+                    .or_insert(CircuitState::Closed { failures: 0 });
+                let next_failures = entry.failures().saturating_add(1);
+                if matches!(*entry, CircuitState::Closed { .. })
+                    && next_failures < MAX_CONSECUTIVE_FAILURES
+                {
+                    *entry = CircuitState::Closed {
+                        failures: next_failures,
+                    };
+                } else {
+                    *entry = CircuitState::Open {
+                        opened_at_ms: now_ms,
+                        failures: next_failures,
+                    };
+                }
+                next_failures
             }
             Err(_) => MAX_CONSECUTIVE_FAILURES,
         }
@@ -164,11 +265,29 @@ impl CircuitBreaker {
         }
     }
 
+    pub fn reset(&self, target_key: &str, channel: Option<ChannelKind>) {
+        if let Ok(mut guard) = self.failures.lock() {
+            let trimmed = target_key.trim();
+            match channel {
+                Some(ch) => {
+                    guard.remove(&(trimmed.to_owned(), ch));
+                }
+                None => {
+                    guard.retain(|(k, _), _| k != trimmed);
+                }
+            }
+        }
+    }
+
     pub fn consecutive_failures(&self, target_key: &str, channel: ChannelKind) -> u32 {
         self.failures
             .lock()
             .ok()
-            .and_then(|guard| guard.get(&(target_key.trim().to_owned(), channel)).copied())
+            .and_then(|guard| {
+                guard
+                    .get(&(target_key.trim().to_owned(), channel))
+                    .map(|e| e.failures())
+            })
             .unwrap_or(0)
     }
 }
@@ -245,18 +364,206 @@ pub struct EcosystemBridgeReceipt {
 
 /// Port decoupling native COM/AutoLISP bridge execution from OS binaries for deterministic tests.
 pub trait EcosystemBridgePort: Send + Sync {
-    fn execute(&self, adapter: &AdapterConfig, request: &EcosystemBridgeRequest)
-        -> HoneyResult<String>;
+    fn execute(
+        &self,
+        adapter: &AdapterConfig,
+        request: &EcosystemBridgeRequest,
+    ) -> HoneyResult<String>;
 }
 
 /// Production bridge executor spawning registered `EcosystemBridge` processes safely without shells.
-#[derive(Debug, Default)]
-pub struct ProcessEcosystemBridgeExecutor;
+#[derive(Debug, Default, Clone)]
+pub struct ProcessEcosystemBridgeExecutor {
+    resource_dir: Option<PathBuf>,
+}
 
 impl ProcessEcosystemBridgeExecutor {
     pub fn arc() -> Arc<dyn EcosystemBridgePort> {
-        Arc::new(Self)
+        Self::with_resource_dir(None)
     }
+
+    pub fn with_resource_dir(resource_dir: Option<PathBuf>) -> Arc<dyn EcosystemBridgePort> {
+        Arc::new(Self { resource_dir })
+    }
+}
+
+fn is_wsh_or_cli_flag(arg: &str) -> bool {
+    if let Some(rest) = arg.strip_prefix("//") {
+        return !rest.is_empty() && !rest.contains('/') && !rest.contains('\\');
+    }
+    arg.starts_with('-') && !arg.contains('/') && !arg.contains('\\')
+}
+
+fn is_cscript_executable(executable: &str, resolved_bin: &Path) -> bool {
+    let by_name = Path::new(executable)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("cscript"));
+    let by_bin = resolved_bin
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("cscript"));
+    by_name || by_bin
+}
+
+fn resolve_com_scripts_root(resource_dir: Option<&Path>, adapter_id: &str) -> HoneyResult<PathBuf> {
+    let candidate = match resource_dir {
+        Some(dir) => {
+            let packaged_com = dir.join("resources").join("com");
+            let direct_com = dir.join("com");
+            if packaged_com.is_dir() {
+                packaged_com
+            } else if direct_com.is_dir() {
+                direct_com
+            } else if !cfg!(feature = "custom-protocol") {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("resources")
+                    .join("com")
+            } else {
+                return Err(HoneyError::AdapterUnavailable(format!(
+                    "EcosystemBridge `{adapter_id}` resource directory `{}` does not contain `resources/com`",
+                    dir.display()
+                )));
+            }
+        }
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("com"),
+    };
+
+    dunce::canonicalize(&candidate).map_err(|err| {
+        HoneyError::AdapterUnavailable(format!(
+            "EcosystemBridge `{adapter_id}` COM scripts root `{}` unavailable: {err}",
+            candidate.display()
+        ))
+    })
+}
+
+/// Validates and resolves `resources/com/<script>.js` arguments deterministically against
+/// `resource_dir` (packaged) or `CARGO_MANIFEST_DIR/resources/com` (dev), rejecting `..` traversal
+/// and any path outside `resources/com`.
+pub(crate) fn resolve_bridge_args(
+    resource_dir: Option<&Path>,
+    adapter_id: &str,
+    args: &[String],
+) -> HoneyResult<Vec<String>> {
+    let mut resolved = Vec::with_capacity(args.len());
+    let mut cached_root: Option<PathBuf> = None;
+
+    for raw_arg in args {
+        if raw_arg.contains('\0') {
+            return Err(HoneyError::AdapterDenied(format!(
+                "EcosystemBridge `{adapter_id}` arg contains NUL byte"
+            )));
+        }
+        if raw_arg.split(['/', '\\']).any(|seg| seg == "..") {
+            return Err(HoneyError::AdapterDenied(format!(
+                "EcosystemBridge `{adapter_id}` arg `{raw_arg}` contains forbidden `..` traversal"
+            )));
+        }
+        if is_wsh_or_cli_flag(raw_arg) {
+            resolved.push(raw_arg.clone());
+            continue;
+        }
+
+        let is_drive_prefixed = raw_arg.as_bytes().get(1) == Some(&b':');
+        if Path::new(raw_arg).is_absolute()
+            || raw_arg.starts_with('/')
+            || raw_arg.starts_with('\\')
+            || is_drive_prefixed
+        {
+            return Err(HoneyError::AdapterDenied(format!(
+                "EcosystemBridge `{adapter_id}` script path `{raw_arg}` must be relative inside `resources/com/`"
+            )));
+        }
+
+        let normalized = raw_arg.replace('\\', "/");
+        let trimmed = normalized.strip_prefix("./").unwrap_or(&normalized);
+        let Some(rel_subpath) = trimmed.strip_prefix("resources/com/") else {
+            return Err(HoneyError::AdapterDenied(format!(
+                "EcosystemBridge `{adapter_id}` arg `{raw_arg}` is outside `resources/com/`"
+            )));
+        };
+
+        if rel_subpath.is_empty() || rel_subpath.contains(':') {
+            return Err(HoneyError::AdapterDenied(format!(
+                "EcosystemBridge `{adapter_id}` script path `{raw_arg}` is invalid"
+            )));
+        }
+        let segments: Vec<&str> = rel_subpath.split('/').collect();
+        if segments
+            .iter()
+            .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
+        {
+            return Err(HoneyError::AdapterDenied(format!(
+                "EcosystemBridge `{adapter_id}` script path `{raw_arg}` contains invalid segment"
+            )));
+        }
+
+        let com_root = match &cached_root {
+            Some(root) => root.clone(),
+            None => {
+                let root = resolve_com_scripts_root(resource_dir, adapter_id)?;
+                cached_root = Some(root.clone());
+                root
+            }
+        };
+
+        let mut candidate = com_root.clone();
+        for seg in segments {
+            candidate.push(seg);
+        }
+        let canonical_candidate = dunce::canonicalize(&candidate).map_err(|err| {
+            HoneyError::AdapterUnavailable(format!(
+                "EcosystemBridge `{adapter_id}` script `{raw_arg}` not found at `{}`: {err}",
+                candidate.display()
+            ))
+        })?;
+        if !canonical_candidate.starts_with(&com_root) {
+            return Err(HoneyError::AdapterDenied(format!(
+                "EcosystemBridge `{adapter_id}` script `{raw_arg}` resolves outside `resources/com/`"
+            )));
+        }
+        if !canonical_candidate.is_file() {
+            return Err(HoneyError::AdapterUnavailable(format!(
+                "EcosystemBridge `{adapter_id}` script `{raw_arg}` is not a file"
+            )));
+        }
+
+        resolved.push(canonical_candidate.to_string_lossy().into_owned());
+    }
+
+    Ok(resolved)
+}
+
+// WSH stdin uses the Windows code page. JSON escapes preserve UTF-16 units
+// including surrogate pairs without changing the JSON structure.
+fn wsh_json(input: &str) -> String {
+    use std::fmt::Write as _;
+    let mut result = String::with_capacity(input.len());
+    for unit in input.encode_utf16() {
+        if unit <= 127 {
+            result.push(unit as u8 as char);
+        } else {
+            let _ = write!(result, "\\u{unit:04x}");
+        }
+    }
+    result
+}
+
+fn drain_bridge_pipe(
+    pipe: impl Read + Send + 'static,
+) -> std::thread::JoinHandle<HoneyResult<Vec<u8>>> {
+    std::thread::spawn(move || {
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        if pipe.take(LIMIT + 1).read_to_end(&mut bytes)? as u64 > LIMIT {
+            return Err(HoneyError::AdapterUnavailable(
+                "bridge output exceeds 16 MiB".into(),
+            ));
+        }
+        Ok(bytes)
+    })
 }
 
 impl EcosystemBridgePort for ProcessEcosystemBridgeExecutor {
@@ -266,26 +573,79 @@ impl EcosystemBridgePort for ProcessEcosystemBridgeExecutor {
         request: &EcosystemBridgeRequest,
     ) -> HoneyResult<String> {
         validate_adapter_config(adapter)?;
-        let bin = resolve_executable_candidate(&adapter.executable).ok_or_else(|| {
+        let mut resolved_args =
+            resolve_bridge_args(self.resource_dir.as_deref(), &adapter.id, &adapter.args)?;
+
+        let mut bin = resolve_executable_candidate(&adapter.executable).ok_or_else(|| {
             HoneyError::AdapterUnavailable(format!(
                 "EcosystemBridge `{}` executable `{}` not found",
                 adapter.id, adapter.executable
             ))
         })?;
 
+        let mut wsh = is_cscript_executable(&adapter.executable, &bin);
+        if wsh
+            && adapter.id == "autocad-com"
+            && request.operation.trim() == "acad_draw_polyline_batch"
+            && resolved_args
+                .last()
+                .is_some_and(|arg| Path::new(arg).ends_with("autocad-com-bridge.js"))
+        {
+            wsh = false;
+            let root = resolve_com_scripts_root(self.resource_dir.as_deref(), &adapter.id)?;
+            let resources = root.parent().ok_or_else(|| {
+                HoneyError::AdapterUnavailable("missing AutoCAD resources".into())
+            })?;
+            bin = dunce::canonicalize(resources.join("bin/windows-mcp/python.exe"))?;
+            if !bin.starts_with(resources) || !bin.is_file() {
+                return Err(HoneyError::AdapterDenied(
+                    "invalid bundled Python path".into(),
+                ));
+            }
+            resolved_args = resolve_bridge_args(
+                self.resource_dir.as_deref(),
+                &adapter.id,
+                &[
+                    "-I".into(),
+                    "-B".into(),
+                    "resources/com/autocad-polyline.py".into(),
+                ],
+            )?;
+        }
+        if wsh {
+            let has_engine_flag = resolved_args
+                .iter()
+                .any(|arg| arg.to_ascii_lowercase().starts_with("//e:"));
+            let first_js_idx = resolved_args
+                .iter()
+                .position(|arg| arg.to_ascii_lowercase().ends_with(".js"));
+            if !has_engine_flag {
+                if let Some(idx) = first_js_idx {
+                    resolved_args.insert(idx, "//E:JScript".to_owned());
+                }
+            }
+        }
+
+        let is_self_test = resolved_args.iter().any(|arg| arg == "--self-test");
+
         let mut cmd = Command::new(&bin);
-        cmd.args(&adapter.args)
-            .arg("--operation")
-            .arg(request.operation.trim())
-            .arg("--hwnd")
-            .arg(request.target_hwnd.to_string())
-            .envs(&adapter.env)
+        cmd.args(&resolved_args);
+        if !is_self_test {
+            cmd.arg("--operation")
+                .arg(request.operation.trim())
+                .arg("--hwnd")
+                .arg(request.target_hwnd.to_string())
+                .arg("--payload-stdin");
+        }
+        cmd.envs(&adapter.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
+        let generation = super::input_arbiter::epoch();
+        super::input_arbiter::check(generation)?;
         let mut child = cmd.spawn().map_err(|err| {
             HoneyError::AdapterUnavailable(format!(
                 "failed to launch EcosystemBridge `{}` ({}): {err}",
@@ -294,28 +654,76 @@ impl EcosystemBridgePort for ProcessEcosystemBridgeExecutor {
             ))
         })?;
 
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(request.params_json.as_bytes());
-        }
+        #[cfg(windows)]
+        let _job = super::input_arbiter::contain(&mut child)?;
+        // Drain both pipes while polling. A large sheet can fill stdout before
+        // cscript exits, and the timeout and emergency stop must remain live.
+        let missing_pipe = || HoneyError::Internal("missing bridge pipe".into());
+        let stdout = drain_bridge_pipe(child.stdout.take().ok_or_else(missing_pipe)?);
+        let stderr = drain_bridge_pipe(child.stderr.take().ok_or_else(missing_pipe)?);
+        let mut stdin = child.stdin.take().ok_or_else(missing_pipe)?;
+        let payload = if is_self_test {
+            String::new()
+        } else if wsh {
+            wsh_json(&request.params_json)
+        } else {
+            request.params_json.clone()
+        };
+        let writer = std::thread::spawn(move || stdin.write_all(payload.as_bytes()));
 
-        let output = child.wait_with_output().map_err(|err| {
-            HoneyError::AdapterUnavailable(format!(
-                "EcosystemBridge `{}` execution failed: {err}",
-                adapter.id
-            ))
-        })?;
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(ECOSYSTEM_BRIDGE_TIMEOUT_MS);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    if let Err(e) = super::input_arbiter::check(generation) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(e);
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(HoneyError::AdapterUnavailable(format!(
+                            "EcosystemBridge `{}` timed out after {}ms and was terminated",
+                            adapter.id, ECOSYSTEM_BRIDGE_TIMEOUT_MS
+                        )));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(err) => {
+                    return Err(HoneyError::AdapterUnavailable(format!(
+                        "EcosystemBridge `{}` wait failed: {err}",
+                        adapter.id
+                    )));
+                }
+            }
+        };
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+        let pipe_error = |_| HoneyError::Internal("bridge pipe worker failed".into());
+        let written = writer.join().map_err(pipe_error)?;
+        let stdout_buf = stdout.join().map_err(pipe_error)??;
+        let stderr_buf = stderr.join().map_err(pipe_error)??;
+
+        if !status.success() {
+            let stderr = String::from_utf8_lossy(&stderr_buf);
+            let stdout = String::from_utf8_lossy(&stdout_buf);
+            let detail = if stderr.trim().is_empty() {
+                stdout.trim()
+            } else {
+                stderr.trim()
+            };
             return Err(HoneyError::AdapterUnavailable(format!(
                 "EcosystemBridge `{}` exited with status {:?}: {}",
                 adapter.id,
-                output.status.code(),
-                stderr.trim()
+                status.code(),
+                detail
             )));
         }
 
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        written?;
+        Ok(String::from_utf8_lossy(&stdout_buf).trim().to_owned())
     }
 }
 
@@ -420,8 +828,10 @@ fn contains_arbitrary_script_keys(value: &serde_json::Value) -> bool {
     match value {
         serde_json::Value::Object(map) => map.iter().any(|(k, v)| {
             let lower = k.to_ascii_lowercase();
-            matches!(lower.as_str(), "raw_script" | "eval" | "script_body" | "vbs")
-                || contains_arbitrary_script_keys(v)
+            matches!(
+                lower.as_str(),
+                "raw_script" | "eval" | "script_body" | "vbs"
+            ) || contains_arbitrary_script_keys(v)
         }),
         serde_json::Value::Array(items) => items.iter().any(contains_arbitrary_script_keys),
         _ => false,
@@ -435,6 +845,15 @@ mod tests {
 
     use super::*;
     use crate::honey::error::FixedClock;
+
+    #[test]
+    fn wsh_preserves_unicode_and_existing_escapes() {
+        let input = r#"{"路径":"E:\\项目\\📄.pdf","sheet":"\u8868一"}"#;
+        let encoded = wsh_json(input);
+        assert!(encoded.is_ascii());
+        let parse = |s: &str| serde_json::from_str::<serde_json::Value>(s).expect("json");
+        assert_eq!(parse(&encoded), parse(input));
+    }
 
     struct NoBlockingModal;
     impl ModalCheckPort for NoBlockingModal {
@@ -461,7 +880,9 @@ mod tests {
             _request: &EcosystemBridgeRequest,
         ) -> HoneyResult<String> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Err(HoneyError::AdapterUnavailable("COM call timed out".to_owned()))
+            Err(HoneyError::AdapterUnavailable(
+                "COM call timed out".to_owned(),
+            ))
         }
     }
 
@@ -617,8 +1038,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let registry = setup_enabled_bridge(&dir);
         let coordinator = ChannelCoordinator::new();
-        let breaker = CircuitBreaker::new();
-        let clock = FixedClock::new(1_700_000_000_000);
+        let clock = Arc::new(FixedClock::new(1_700_000_000_000));
+        let breaker = CircuitBreaker::with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
         let failing = FailingBridgeExecutor {
             calls: AtomicUsize::new(0),
         };
@@ -638,7 +1059,7 @@ mod tests {
                 &NoBlockingModal,
                 &registry,
                 &failing,
-                &clock,
+                clock.as_ref(),
                 &req,
             )
             .expect_err("expected failure");
@@ -653,11 +1074,217 @@ mod tests {
             &NoBlockingModal,
             &registry,
             &failing,
-            &clock,
+            clock.as_ref(),
             &req,
         )
         .expect_err("4th attempt must be blocked by open circuit");
         assert!(matches!(fourth, HoneyError::CircuitOpen(_)));
         assert_eq!(failing.calls.load(Ordering::SeqCst), 3);
+
+        // Advancing injected FixedClock past cooldown allows half-open probe cleanly.
+        clock.advance_ms(DEFAULT_BREAKER_COOLDOWN_MS);
+        assert!(breaker
+            .check_available("hwnd:16388", ChannelKind::EcosystemBridge)
+            .is_ok());
+    }
+
+    #[test]
+    fn half_open_probe_blocks_concurrent_and_reopens_on_timeout() {
+        let clock = Arc::new(FixedClock::new(1_700_000_000_000));
+        let breaker = CircuitBreaker::with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+        let key = "hwnd:9999";
+
+        for _ in 0..MAX_CONSECUTIVE_FAILURES {
+            breaker.record_failure(key, ChannelKind::Cua);
+        }
+        assert!(matches!(
+            breaker.check_available(key, ChannelKind::Cua),
+            Err(HoneyError::CircuitOpen(_))
+        ));
+
+        // After cooldown, exactly one half-open probe is admitted.
+        clock.advance_ms(DEFAULT_BREAKER_COOLDOWN_MS);
+        assert!(breaker.check_available(key, ChannelKind::Cua).is_ok());
+        assert!(matches!(
+            breaker.check_available(key, ChannelKind::Cua),
+            Err(HoneyError::CircuitOpen(_))
+        ));
+
+        // An inconclusive probe that never records success/failure times out back to Open.
+        clock.advance_ms(DEFAULT_BREAKER_PROBE_TIMEOUT_MS);
+        assert!(matches!(
+            breaker.check_available(key, ChannelKind::Cua),
+            Err(HoneyError::CircuitOpen(_))
+        ));
+        clock.advance_ms(DEFAULT_BREAKER_COOLDOWN_MS - 1);
+        assert!(matches!(
+            breaker.check_available(key, ChannelKind::Cua),
+            Err(HoneyError::CircuitOpen(_))
+        ));
+
+        // Next cooldown allows a probe; failure immediately re-opens, then success closes.
+        clock.advance_ms(1);
+        assert!(breaker.check_available(key, ChannelKind::Cua).is_ok());
+        breaker.record_failure(key, ChannelKind::Cua);
+        assert!(matches!(
+            breaker.check_available(key, ChannelKind::Cua),
+            Err(HoneyError::CircuitOpen(_))
+        ));
+
+        clock.advance_ms(DEFAULT_BREAKER_COOLDOWN_MS);
+        assert!(breaker.check_available(key, ChannelKind::Cua).is_ok());
+        breaker.record_success(key, ChannelKind::Cua);
+        assert_eq!(breaker.consecutive_failures(key, ChannelKind::Cua), 0);
+        assert!(breaker.check_available(key, ChannelKind::Cua).is_ok());
+    }
+
+    #[test]
+    fn resolves_com_scripts_deterministically_and_rejects_traversal() {
+        // 1. Dev resolution (resource_dir = None) resolves against CARGO_MANIFEST_DIR/resources/com.
+        let dev_args = vec![
+            "//Nologo".to_owned(),
+            "resources/com/autocad-com-bridge.js".to_owned(),
+        ];
+        let resolved_dev = resolve_bridge_args(None, "autocad-com", &dev_args)
+            .expect("dev autocad bridge script should resolve");
+        assert_eq!(resolved_dev[0], "//Nologo");
+        assert!(Path::new(&resolved_dev[1]).is_file());
+        assert!(resolved_dev[1].ends_with("autocad-com-bridge.js"));
+
+        // 2. Packaged resolution (resource_dir = Some) resolves against <resource_dir>/resources/com.
+        let pkg_dir = tempfile::tempdir().expect("tempdir for packaged resources");
+        let pkg_com_dir = pkg_dir.path().join("resources").join("com");
+        std::fs::create_dir_all(&pkg_com_dir).expect("create packaged resources/com");
+        let custom_script = pkg_com_dir.join("office-com-bridge.js");
+        std::fs::write(&custom_script, "WScript.Echo(\"{}\");").expect("write packaged script");
+
+        let pkg_args = vec![
+            "//Nologo".to_owned(),
+            r"resources\com\office-com-bridge.js".to_owned(),
+        ];
+        let resolved_pkg = resolve_bridge_args(Some(pkg_dir.path()), "office-com", &pkg_args)
+            .expect("packaged office bridge script should resolve");
+        let expected_canonical =
+            dunce::canonicalize(&custom_script).expect("canonical packaged script");
+        assert_eq!(PathBuf::from(&resolved_pkg[1]), expected_canonical);
+
+        // 3. Rejects `..` traversal, absolute paths, and paths outside resources/com.
+        for bad_arg in [
+            "resources/com/../../secret.js",
+            "../evil.js",
+            r"resources\com\..\server\desktop-server.cjs",
+            "scripts/prepare-desktop.mjs",
+            r"C:\Windows\System32\calc.exe",
+            "/etc/passwd",
+        ] {
+            let err = resolve_bridge_args(
+                Some(pkg_dir.path()),
+                "autocad-com",
+                &["//Nologo".to_owned(), bad_arg.to_owned()],
+            )
+            .expect_err("must reject traversal or outside-resources/com path");
+            assert!(
+                matches!(err, HoneyError::AdapterDenied(_)),
+                "expected AdapterDenied for `{bad_arg}`, got {err:?}"
+            );
+        }
+
+        // 4. Missing file inside packaged resources/com returns AdapterUnavailable.
+        let missing_err = resolve_bridge_args(
+            Some(pkg_dir.path()),
+            "autocad-com",
+            &[
+                "//Nologo".to_owned(),
+                "resources/com/nonexistent-bridge.js".to_owned(),
+            ],
+        )
+        .expect_err("missing script in packaged com dir must fail");
+        assert!(matches!(missing_err, HoneyError::AdapterUnavailable(_)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cscript_self_test_and_missing_com_target_emit_structured_json() {
+        let executor = ProcessEcosystemBridgeExecutor::with_resource_dir(None);
+
+        for (adapter_id, script_rel, op) in [
+            (
+                "autocad-com",
+                "resources/com/autocad-com-bridge.js",
+                "acad_export_layer_table",
+            ),
+            (
+                "office-com",
+                "resources/com/office-com-bridge.js",
+                "office_read_sheet_summary",
+            ),
+        ] {
+            let self_test_adapter = AdapterConfig {
+                id: adapter_id.to_owned(),
+                kind: AdapterKind::EcosystemBridge,
+                enabled: true,
+                executable: "cscript".to_owned(),
+                args: vec![
+                    "//Nologo".to_owned(),
+                    script_rel.to_owned(),
+                    "--self-test".to_owned(),
+                ],
+                env: BTreeMap::new(),
+                require_user_audit: true,
+                notes: "self-test".to_owned(),
+            };
+            let req = EcosystemBridgeRequest {
+                adapter_id: adapter_id.to_owned(),
+                target_hwnd: 1,
+                operation: op.to_owned(),
+                params_json: "{}".to_owned(),
+                user_audited: true,
+            };
+            let out = executor
+                .execute(&self_test_adapter, &req)
+                .expect("cscript --self-test should exit 0 with JSON");
+            let parsed: serde_json::Value =
+                serde_json::from_str(&out).expect("--self-test stdout must be valid JSON");
+            assert_eq!(parsed.get("ok").and_then(|v| v.as_bool()), Some(true));
+            assert_eq!(
+                parsed.get("mode").and_then(|v| v.as_str()),
+                Some("self-test")
+            );
+
+            if adapter_id == "autocad-com"
+                && Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("resources/bin/windows-mcp/python.exe")
+                    .is_file()
+            {
+                let mut draw = req.clone();
+                draw.operation = "acad_draw_polyline_batch".into();
+                draw.params_json =
+                    r#"{"polylines":[{"points":[[0,0],[1,2]]},{"points":[]}]}"#.into();
+                let mut adapter = self_test_adapter.clone();
+                adapter.args.pop();
+                let error = executor
+                    .execute(&adapter, &draw)
+                    .expect_err("invalid batch must fail before attaching to AutoCAD");
+                assert!(error.to_string().contains("invalid_payload"), "{error}");
+            }
+
+            // Running actual COM operation when AutoCAD/Office is not running returns structured JSON error.
+            let live_adapter = AdapterConfig {
+                args: vec!["//Nologo".to_owned(), script_rel.to_owned()],
+                ..self_test_adapter
+            };
+            let err = executor
+                .execute(&live_adapter, &req)
+                .expect_err("missing COM target must fail cleanly");
+            let err_msg = err.to_string();
+            assert!(
+                matches!(err, HoneyError::AdapterUnavailable(_)),
+                "expected AdapterUnavailable, got {err:?}"
+            );
+            assert!(
+                err_msg.contains("\"ok\":false") && err_msg.contains("\"code\":\"com_"),
+                "expected structured JSON COM error in stderr, got: {err_msg}"
+            );
+        }
     }
 }

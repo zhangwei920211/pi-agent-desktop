@@ -74,6 +74,260 @@ async honeyScanInstalledSoftware(authorized: boolean) : Promise<Result<Installed
 }
 },
 /**
+ * Confirm the selected software IDs as one atomic Gate 1 batch.
+ */
+async honeyEnqueueOnboardingSoftware(softwareIds: string[]) : Promise<Result<OnboardingQueueItem[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_enqueue_onboarding_software", { softwareIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Read the durable queue in FIFO order without claiming any work.
+ */
+async honeyGetOnboardingState() : Promise<Result<OnboardingQueueOverview, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_get_onboarding_state") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Apply a lifecycle action to this task generation, never a stage transition.
+ */
+async honeyAdvanceOrPauseOnboarding(taskId: string, action: QueueAction) : Promise<Result<OnboardingQueueItem, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_advance_or_pause_onboarding", { taskId, action }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Discover static interfaces without executing the target.
+ */
+async honeyRunBuiltinInterfaceProbes(softwareId: string) : Promise<Result<InterfaceProbe[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_run_builtin_interface_probes", { softwareId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Prepare a task-bound read-only probe for human review.
+ */
+async honeySubmitLiveProbeDraft(input: LiveProbeDraftInput) : Promise<Result<InterfaceProbe, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_submit_live_probe_draft", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Approve and run one unchanged read-only query.
+ */
+async honeyExecuteApprovedLiveProbe(probeId: string, approvedCommandSha256: string) : Promise<Result<InterfaceProbe, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_execute_approved_live_probe", { probeId, approvedCommandSha256 }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Record the operator's adoption decision for a probe.
+ */
+async honeyDecideInterfaceAdoption(probeId: string, decision: AdoptionDecision, note: string | null) : Promise<Result<InterfaceProbe, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_decide_interface_adoption", { probeId, decision, note }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Snapshot and statically audit community source.
+ */
+async honeyRegisterCommunityScript(input: CommunityScriptInput) : Promise<Result<CommunityScript, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_register_community_script", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Record script adoption and optional separate hash pin authorization.
+ */
+async honeyDecideCommunityScriptAdoption(scriptId: string, decision: ScriptAdoptionDecision, directExecConfirm: boolean) : Promise<Result<CommunityScript, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_decide_community_script_adoption", { scriptId, decision, directExecConfirm }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Confirm manual launch instructions independently of probe approval.
+ */
+async honeyConfirmLaunchInstruction(softwareId: string, windowKey: string, instruction: string) : Promise<Result<LaunchConfirmation, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_confirm_launch_instruction", { softwareId, windowKey, instruction }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Capture a temporary proposal for a confirmed window.
+ */
+async honeyPreregisterWindowRegions(softwareId: string, hwnd: number) : Promise<Result<WindowStructureProposal, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_preregister_window_regions", { softwareId, hwnd }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Commit reviewed regions and their baseline and crop checksums.
+ */
+async honeySaveCalibratedRegions(input: SaveCalibratedRegionsInput) : Promise<Result<WindowStructure, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_save_calibrated_regions", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Read calibrated windows belonging to one software account.
+ */
+async honeyListWindowStructures(softwareId: string) : Promise<Result<WindowStructureDetail[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_list_window_structures", { softwareId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyTraverseAndIndexTree(input: SafeTraversalInput) : Promise<Result<TraversalSummary, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_traverse_and_index_tree", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeySolidifyCapabilityScript(input: SolidifyScriptInput) : Promise<Result<CapabilityScript, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_solidify_capability_script", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyListCapabilityScripts(softwareId: string) : Promise<Result<CapabilityScript[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_list_capability_scripts", { softwareId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyDispatchCapabilityScript(softwareId: string, featurePathOrIntent: string, approval: BoundApproval | null) : Promise<Result<ScriptDispatchResult, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_dispatch_capability_script", { softwareId, featurePathOrIntent, approval }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyGetCapabilityLedger(softwareId: string, filter: LedgerFilter | null) : Promise<Result<CapabilityLedgerEntry[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_get_capability_ledger", { softwareId, filter }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyAnnotateLedgerEntry(input: AnnotateLedgerInput) : Promise<Result<CapabilityLedgerEntry, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_annotate_ledger_entry", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyExportCapabilityLedger(softwareId: string, format: LedgerExportFormat) : Promise<Result<string, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_export_capability_ledger", { softwareId, format }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Clear one confirmed inactive software account and its private files.
+ */
+async honeyClearSoftwareBundle(softwareId: string) : Promise<Result<null, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_clear_software_bundle", { softwareId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Export a single software account into a new directory outside Honey.
+ */
+async honeyExportSoftwareBundle(softwareId: string, destDir: string) : Promise<Result<string, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_export_software_bundle", { softwareId, destDir }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Start authorized discovery and report batches on honey://cross-scan-progress.
+ */
+async honeyStartCrossScan(opts: CrossScanOptions) : Promise<Result<ScanJobId, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_start_cross_scan", { opts }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Cooperatively stop only the specified discovery job.
+ */
+async honeyCancelCrossScan(jobId: string) : Promise<Result<null, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_cancel_cross_scan", { jobId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Crawls live UIA controls inside the active region lock's target window and upserts discovered nodes.
+ */
+async honeyCrawlSoftwareUia(softwareId: string, lockId: string | null) : Promise<Result<CrawlUiaSummary, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_crawl_software_uia", { softwareId, lockId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Registers or updates a target software version in `software_assets`.
  */
 async honeyRegisterSoftware(input: RegisterSoftwareInput) : Promise<Result<SoftwareAsset, HoneyError>> {
@@ -194,6 +448,78 @@ async honeyGetSoftwareCoverageStats(softwareId: string) : Promise<Result<Coverag
     else return { status: "error", error: e  as any };
 }
 },
+async honeyListEngines() : Promise<Result<EngineInfo[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_list_engines") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyCheckEngineHealth(engineId: string) : Promise<Result<EngineInfo[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_check_engine_health", { engineId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyGetRoutingSettings() : Promise<Result<string[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_get_routing_settings") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyUpdateRoutingSettings(engineId: string, enabled: boolean) : Promise<Result<EngineInfo[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_update_routing_settings", { engineId, enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyExplainRoute(operation: string) : Promise<Result<string[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_explain_route", { operation }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyGetInputStatus() : Promise<Result<string, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_get_input_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyEmergencyStop() : Promise<Result<null, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_emergency_stop") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyResumeInput() : Promise<Result<null, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_resume_input") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async honeyPickerReady(generation: number) : Promise<Result<null, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_picker_ready", { generation }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Opens or focuses Honey's transparent multi-monitor Region Picker overlay (`WDA_EXCLUDEFROMCAPTURE`).
  */
@@ -211,6 +537,28 @@ async honeyOpenRegionPicker() : Promise<Result<null, HoneyError>> {
 async honeyConfirmRegionSelection(rect: ScreenRect) : Promise<Result<ActiveRegionLock, HoneyError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("honey_confirm_region_selection", { rect }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Converts CSS/logical picker coordinates into physical pixels, binds the external window, and closes the overlay.
+ */
+async honeyConfirmLogicalRegionSelection(selection: LogicalSelectionRect, targetHwnd: number | null) : Promise<Result<ActiveRegionLock, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_confirm_logical_region_selection", { selection, targetHwnd }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Closes Honey's transparent Region Picker overlay window without clearing the active region lock.
+ */
+async honeyCloseRegionPicker() : Promise<Result<null, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_close_region_picker") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -239,6 +587,17 @@ async honeyGetActiveRegionLock() : Promise<Result<ActiveRegionLock | null, Honey
 }
 },
 /**
+ * Re-anchors the active region lock against the live window and refreshes its cropped PNG snapshot.
+ */
+async honeyCaptureRegionSnapshot() : Promise<Result<ActiveRegionLock, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_capture_region_snapshot") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Inspects live UIA elements strictly within the bound `allowed_rect` for a given `lock_id`.
  */
 async honeyInspectRegionUia(lockId: string) : Promise<Result<UiaElementSummary[], HoneyError>> {
@@ -250,12 +609,35 @@ async honeyInspectRegionUia(lockId: string) : Promise<Result<UiaElementSummary[]
 }
 },
 /**
+ * Issues a short-lived, single-use consent grant authorizing lockless Impulse Mode execution.
+ */
+async honeyIssueImpulseConsentToken(taskSummary: string, targetHwnd: number | null) : Promise<Result<ImpulseConsentGrant, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_issue_impulse_consent_token", { taskSummary, targetHwnd }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Executes a single desktop action through Honey's 4-step hard bounds interceptor,
- * Single-Writer Mutex, and 3-failure circuit breaker (`SPEC-M2` 3.2 & 3.3).
+ * Single-Writer Mutex, and 3-failure circuit breaker (`SPEC-M2` 3.2 & 3.3),
+ * or via a validated single-use Impulse consent token against a non-self external window.
  */
 async honeyExecuteGuardedAction(request: GuardedActionRequest) : Promise<Result<GuardedActionReceipt, HoneyError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("honey_execute_guarded_action", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Reads a PNG capture screenshot jailed strictly inside `state.data_dir()/captures` as a data URL for UI `<img>` display.
+ */
+async honeyReadCapturePreview(filePath: string) : Promise<Result<string, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_read_capture_preview", { filePath }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -295,6 +677,39 @@ async honeyUpdateWorkflowStep(stepId: string, patch: WorkflowStepPatch) : Promis
 }
 },
 /**
+ * Inserts a new step at `step.step_index`, normalizes indices `1..=N`, increments `revision`, and re-validates DAG if `Solidified`.
+ */
+async honeyAddWorkflowStep(workflowId: string, step: WorkflowStepInput) : Promise<Result<WorkflowSnapshot, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_add_workflow_step", { workflowId, step }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Deletes a workflow step (blocking 0-step solidified workflows), re-numbers `1..=N`, increments `revision`, and re-validates DAG if `Solidified`.
+ */
+async honeyDeleteWorkflowStep(stepId: string) : Promise<Result<WorkflowSnapshot, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_delete_workflow_step", { stepId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Reorders all workflow steps using an exact bijection of step IDs, increments `revision`, and re-validates DAG if `Solidified`.
+ */
+async honeyReorderWorkflowSteps(workflowId: string, orderedStepIds: string[]) : Promise<Result<WorkflowSnapshot, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_reorder_workflow_steps", { workflowId, orderedStepIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Validates DAG topology (`petgraph`) and transitions a `draft` workflow into `solidified`.
  */
 async honeySolidifyWorkflow(workflowId: string) : Promise<Result<WorkflowSnapshot, HoneyError>> {
@@ -328,6 +743,17 @@ async honeyGetWorkflowDetail(workflowId: string) : Promise<Result<WorkflowSnapsh
 }
 },
 /**
+ * Rebinds a workflow's persisted region lock to the currently active Rust-verified lock (`C1`).
+ */
+async honeyRebindWorkflowRegion(workflowId: string, lockId: string) : Promise<Result<WorkflowSnapshot, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_rebind_workflow_region", { workflowId, lockId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Runs a `solidified` workflow deterministically (0 LLM calls) under M2 region bounds
  * and streams step progress updates via Tauri Event `honey://replay-progress`.
  */
@@ -340,11 +766,66 @@ async honeyReplayWorkflow(workflowId: string, opts: ReplayOptions) : Promise<Res
 }
 },
 /**
- * Cancels an active `蓄势待发` replay run cleanly and unlocks the bound target region.
+ * Resumes a paused `蓄势待发` replay run (`Confirm`, `Skip`, or `RetryFromStep`) (`C2`).
+ */
+async honeyResumeReplay(runId: string, decision: ReplayResumeDecision) : Promise<Result<ReplayRunId, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_resume_replay", { runId, decision }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Reads the live or persisted replay status without exposing lock data or screenshots.
+ */
+async honeyReplayStatus(runId: string) : Promise<Result<string, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_replay_status", { runId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Queries a full replay run record by `runId`, including revision, before/after evidence, and step journal (`M5-2`).
+ */
+async honeyGetReplayRun(runId: string) : Promise<Result<ReplayRunDetail, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_get_replay_run", { runId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Cancels an active `蓄势待发` replay run cleanly; the background runner releases the lock on exit (`R12`).
  */
 async honeyCancelReplay(runId: string) : Promise<Result<null, HoneyError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("honey_cancel_replay", { runId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Manually resets the per-target circuit breaker (`R11`).
+ */
+async honeyResetCircuit(targetHwnd: number) : Promise<Result<null, HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_reset_circuit", { targetHwnd }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lists recent append-only Honey audit events (`R7`).
+ */
+async honeyListAuditEvents(limit: number | null) : Promise<Result<AuditEventRecord[], HoneyError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("honey_list_audit_events", { limit }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -365,7 +846,7 @@ async honeyCancelReplay(runId: string) : Promise<Result<null, HoneyError>> {
 /**
  * Active hardware-enforced window region lock bound to an external HWND and PID (`SPEC-M2` 3.1).
  */
-export type ActiveRegionLock = { lockId: string; targetHwnd: number; targetPid: number; processName: string; windowTitle: string; allowedRect: ScreenRect; relativeRect: ScreenRect; dpiScale: number; lockedAt: string }
+export type ActiveRegionLock = { lockId: string; targetHwnd: number; targetPid: number; processName: string; windowTitle: string; allowedRect: ScreenRect; relativeRect: ScreenRect; dpiScale: number; lockedAt: string; snapshotFilePath?: string | null }
 /**
  * Individual configurable Tier-2 adapter entry stored in `%APPDATA%\Honey\adapters.toml`.
  */
@@ -382,6 +863,19 @@ export type AdapterKind = "scraper_adapter" | "browser_adapter" | "mcp_script_ho
  * Typed policy + adapters snapshot exposed to Honey settings UI.
  */
 export type AdaptersPolicySummary = { configPath: string; schemaVersion: number; tier1FixedDomains: string[]; adapters: AdapterConfig[] }
+export type AdoptionDecision = "adopted" | "reference_only" | "rejected"
+export type AnnotateLedgerInput = { taskId: string; softwareId: string; entryId: string; annotationSource: AnnotationSource; description: string; docChunkId: string | null; evidenceExcerpt: string | null; approveBlank: boolean }
+export type AnnotationSource = "doc_verified" | "human_annotated"
+/**
+ * Append-only audit log entry for guarded CUA & EcosystemBridge actions (`R7` / `SPEC-M2` 3.2).
+ */
+export type AuditEventRecord = { id: string; eventKind: string; lockId: string | null; targetHwnd: number | null; actionKind: string; outcome: string; reason: string | null; preSha256: string | null; postSha256: string | null; createdAtMs: number }
+/**
+ * Bound, single-use final approval verified in Rust before mutating execution (`M2-3`).
+ * Ties approval to a task, canonical action SHA-256 digest, version/revision, target, and expiry.
+ */
+export type BoundApproval = { approvalId: string; taskId: string; actionDigest: string; revision: number; target: string; expiresAtMs: number }
+export type CapabilityLedgerEntry = { id: string; softwareId: string; capabilityNodeId: string; featureName: string; entryPath: string; description: string; implChannel: string; annotationSource: string; docChunkId: string | null; citationRef: string; evidenceExcerpt: string; reviewStatus: string; riskLevel: string; automationId: string; role: string; tooltip: string; traversalTaskId: string | null }
 /**
  * Functional capability entry inside a software asset tree (domain model without SQLite attributes).
  */
@@ -390,6 +884,7 @@ export type CapabilityNode = { id: string; softwareId: string; parentId: string 
  * Input payload for upserting hierarchical capability nodes.
  */
 export type CapabilityNodeInput = { id: string | null; parentId: string | null; nodeKind: NodeKind; name: string; uiaAutomationId: string | null; uiaControlType: string | null; uiaPath: string | null; shortcut: string | null; description: string; sourceKind: CapabilitySourceKind; verifiedLive: boolean; sortOrder: number }
+export type CapabilityScript = { id: string; softwareId: string; capabilityNodeId: string; featurePath: string; intent: string | null; primaryChannel: string; steps: ScriptChannelStep[]; linkedWorkflowId: string | null; workflowRevision: number | null; revision: number; riskLevel: string; verificationState: string; approvedTaskId: string; boundRegionId: string | null; boundSnapshotSha256: string | null; scriptSha256: string; scriptJsonPath: string }
 /**
  * Hybrid capability search result pairing [`CapabilityNode`] with optional RRF, FTS5, and vector scores.
  */
@@ -398,14 +893,25 @@ export type CapabilitySearchHit = { node: CapabilityNode; rrfScore: number; ftsR
  * Knowledge provenance of a registered capability node.
  */
 export type CapabilitySourceKind = "uia" | "doc" | "merged"
+export type CommunityScript = { id: string; softwareId: string; title: string; sourceUrl: string; sourcePlatform: string; staticAuditJson: string; localSnapshotPath: string; pinnedSha256: string | null; adoptionStatus: string; directExecAuthorized: boolean }
+export type CommunityScriptInput = { softwareId: string; taskId: string; title: string; sourceUrl: string; sourcePlatform: string; source: string; license: string | null; coverageSummary: string | null; maintenanceStatus: string | null; trustRating: string | null }
 /**
  * Coverage telemetry quantifying "zero-omission" toolbar/option/sub-option registration.
  */
 export type CoverageStats = { softwareId: string; totalNodes: number; topContainerCount: number; optionCount: number; subOptionCount: number; documentedCount: number; verifiedLiveCount: number; docChunkCount: number; coverageRatio: number }
 /**
- * Request payload for `honey_create_workflow_draft`.
+ * Completion state of a UIA crawl after budget escalation.
  */
-export type CreateWorkflowInput = { softwareId: string; name: string; description: string | null; regionLockJson: string; steps: WorkflowStepInput[] }
+export type CrawlStatus = "complete" | "incomplete"
+/**
+ * IPC summary returned by `honey_crawl_software_uia`.
+ */
+export type CrawlUiaSummary = { status: CrawlStatus; attempts: number; finalMaxElements: number; reason: string | null; discoveredCount: number; upsertedCount: number }
+/**
+ * Request payload for `honey_create_workflow_draft` (binds strictly to an active Rust-issued `lockId`).
+ */
+export type CreateWorkflowInput = { softwareId: string; name: string; description: string | null; lockId: string; steps: WorkflowStepInput[] }
+export type CrossScanOptions = { authorized: boolean; deepFullDisk?: boolean }
 /**
  * Tier-2 adapter families permitted for on-demand documentation retrieval.
  */
@@ -426,10 +932,11 @@ export type EcosystemBridgeReceipt = { adapterId: string; operation: string; tar
  * IPC payload for whitelisted closed-source native plugin/COM bridge invocation (`SPEC-M2` 3.3).
  */
 export type EcosystemBridgeRequest = { adapterId: string; targetHwnd: number; operation: string; paramsJson: string; userAudited: boolean }
+export type EngineInfo = { id: string; enabled: boolean; installed: boolean; ready: boolean; failures: number; lastRoute: string }
 /**
  * Supported low-level desktop operations intercepted and verified by [`RegionSession<Locked>`].
  */
-export type GuardedActionKind = { kind: "click"; x: number; y: number; button: string | null; count: number | null } | { kind: "double_click"; x: number; y: number } | { kind: "right_click"; x: number; y: number } | { kind: "drag"; from_x: number; from_y: number; to_x: number; to_y: number } | { kind: "scroll"; x: number; y: number; direction: string; amount: number } | { kind: "type_text"; text: string } | { kind: "hotkey"; keys: string[] } | { kind: "invoke_element"; element_token: string }
+export type GuardedActionKind = { kind: "click"; x: number; y: number; button: string | null; count: number | null } | { kind: "click_and_type"; x: number; y: number; text: string } | { kind: "double_click"; x: number; y: number } | { kind: "right_click"; x: number; y: number } | { kind: "drag"; from_x: number; from_y: number; to_x: number; to_y: number } | { kind: "scroll"; x: number; y: number; direction: string; amount: number } | { kind: "type_text"; text: string } | { kind: "hotkey"; keys: string[] } | { kind: "press_key"; key: string } | { kind: "invoke_element"; element_token: string }
 /**
  * Evidence-backed receipt produced after 4-step hard bounds validation + CUA execution.
  */
@@ -437,15 +944,19 @@ export type GuardedActionReceipt = { lockId: string; sessionId: string; allowedR
 /**
  * Unified request payload accepted by `honey_execute_guarded_action` (`SPEC-M2` 3.3).
  */
-export type GuardedActionRequest = { lockId: string; action: GuardedActionKind; verifyBoundsTolerancePx: number | null }
+export type GuardedActionRequest = { lockId: string; action: GuardedActionKind; verifyBoundsTolerancePx: number | null; consentToken?: string | null; approval?: BoundApproval | null }
 /**
  * Typed IPC-safe error enum shared across all Honey backend modules.
  */
-export type HoneyError = { code: "ConsentRequired"; details: string } | { code: "OutOfRegion"; details: string } | { code: "WindowLost"; details: string } | { code: "WindowMoved"; details: string } | { code: "SidecarUnavailable"; details: string } | { code: "ContractMismatch"; details: string } | { code: "AdapterDenied"; details: string } | { code: "AdapterUnavailable"; details: string } | { code: "Database"; details: string } | { code: "Io"; details: string } | { code: "InvalidInput"; details: string } | { code: "ChannelConflict"; details: string } | { code: "CircuitOpen"; details: string } | { code: "WorkflowState"; details: string } | { code: "Internal"; details: string }
+export type HoneyError = { code: "ConsentRequired"; details: string } | { code: "OutOfRegion"; details: string } | { code: "WindowLost"; details: string } | { code: "WindowMoved"; details: string } | { code: "SidecarUnavailable"; details: string } | { code: "ToolFailed"; details: string } | { code: "ContractMismatch"; details: string } | { code: "AdapterDenied"; details: string } | { code: "AdapterUnavailable"; details: string } | { code: "Database"; details: string } | { code: "Io"; details: string } | { code: "InvalidInput"; details: string } | { code: "ChannelConflict"; details: string } | { code: "CircuitOpen"; details: string } | { code: "WorkflowState"; details: string } | { code: "Internal"; details: string }
 /**
  * Runtime summary returned to verify the Honey backend foundation and IPC bindings.
  */
 export type HoneyFoundationInfo = { productName: string; dataDir: string; unixMs: number }
+/**
+ * Short-lived, single-use user consent grant authorizing lockless Impulse Mode execution.
+ */
+export type ImpulseConsentGrant = { token: string; taskSummary: string; targetHwnd: number | null; targetPid: number | null; issuedAtMs: number; expiresAtMs: number; usesRemaining: number }
 /**
  * Summary telemetry produced after parsing, embedding, and indexing local or fetched documentation.
  */
@@ -457,11 +968,21 @@ export type InitStatus = "discovered" | "docs_ready" | "indexed" | "ready"
 /**
  * Discovered Windows application candidate before user selection and persistence.
  */
-export type InstalledSoftwareCandidate = { displayName: string; version: string; publisher: string | null; installDir: string | null; executablePath: string | null; source: SoftwareSource }
+export type InstalledSoftwareCandidate = { displayName: string; version: string; publisher: string | null; installDir: string | null; executablePath: string | null; source: SoftwareSource; candidateId: string; normalizedNameHint: string; versionDiscrepancyJson: string | null }
+export type InterfaceProbe = { id: string; softwareId: string; interfaceKind: string; identifier: string; probeStage: string; probeCommandJson: string; commandSha256: string; humanApprovedProbe: boolean; approvedCommandSha256: string | null; verificationStatus: string; evidenceExitCode: number | null; evidenceExcerpt: string | null; evidenceSha256: string | null; evidenceFilePath: string | null; adoptionStatus: string; adoptionNote: string | null }
+export type LaunchConfirmation = { taskId: string; softwareId: string; windowKey: string; instruction: string; launchConfirmed: boolean; windows: WindowSnapshot[] }
+export type LedgerExportFormat = "csv" | "markdown"
+export type LedgerFilter = { reviewStatus: string | null; search: string | null; implChannel: string | null }
+export type LiveProbeDraftInput = { taskId: string; softwareId: string; identifier: string; hwnd: number | null; timeoutMs: number; docChunkId: string | null }
 /**
  * Local documentation candidate discovered with install-directory-first ranking.
  */
 export type LocalDocEntry = { filePath: string; fileName: string; extension: string; sizeBytes: number; priorityRank: number; sourceGroup: string }
+/**
+ * Raw CSS/logical viewport selection bounds submitted by the Region Picker overlay before
+ * Rust converts them into physical desktop coordinates using the picker origin & DPI scale.
+ */
+export type LogicalSelectionRect = { x: number; y: number; width: number; height: number; originPhysicalX: number | null; originPhysicalY: number | null; dpiScale: number | null }
 /**
  * Hierarchy level inside a software capability tree (`software_assets -> capability_nodes`).
  */
@@ -470,6 +991,10 @@ export type NodeKind = "ribbon_tab" | "toolbar" | "menu" | "group" | "option" | 
  * Disk-backed screenshot evidence receipt following the `ObservationPack` contract (zero Base64).
  */
 export type ObservationPack = { captureId: string; sessionId: string; filePath: string; sha256: string; width: number; height: number; croppedToRegion: boolean; capturedAtMs: number }
+export type OnboardingQueueItem = { id: string; softwareId: string; queueOrder: number; generation: number; queueStatus: string; currentStep: number; step1State: string; step2State: string; step3State: string; step4State: string; step5State: string; versionDiscrepancyJson: string | null; startedAtMs: number | null; completedAtMs: number | null; updatedAtMs: number }
+export type OnboardingQueueOverview = { items: OnboardingQueueItem[]; research: ResearchOverview | null }
+export type QueueAction = "start" | "pause" | "resume" | "abort" | "rebuild" | "cancel_calibration" | "review_ledger" | { adopt_local_manual: { chunk_id: string; source_file: string; content: string } } | "approve_ledger"
+export type RegionDraft = { regionName: string; regionPurpose: string; bounds: ScreenRect; recognitionSource: string; collapsedByInterface: boolean; humanVerified: boolean }
 /**
  * Payload for registering or refreshing a target software asset.
  */
@@ -477,15 +1002,35 @@ export type RegisterSoftwareInput = { displayName: string; version: string; publ
 /**
  * Options customizing a single deterministic workflow replay invocation.
  */
-export type ReplayOptions = { dryRun: boolean | null; stopAtStep: number | null; skipConfirmPrompts: boolean | null }
+export type ReplayOptions = { dryRun: boolean | null; stopAtStep: number | null; skipConfirmPrompts: boolean | null; startAtStep?: number | null; confirmedStepIndex?: number | null; approval?: BoundApproval | null }
+/**
+ * User decision when resuming a paused `蓄势待发` replay run (`C2`).
+ */
+export type ReplayResumeDecision = { kind: "confirm" } | { kind: "skip" } | { kind: "retry_from_step"; step_index: number }
+/**
+ * Queryable replay run summary returned by `honey_get_replay_run` (`M5-2`).
+ */
+export type ReplayRunDetail = { runId: string; workflowId: string; workflowRevision: number; status: string; currentStepIndex: number; executedSteps: number; pausedReason: string | null; beforeEvidence: string | null; afterEvidence: string | null; stepJournal: ReplayStepJournalEntry[]; lifecycleDetail: string | null; createdAt: string; updatedAt: string }
 /**
  * Immediate handle returned by `honey_replay_workflow` for event correlation & cancellation.
  */
 export type ReplayRunId = { runId: string; workflowId: string; revision: number; totalSteps: number }
 /**
+ * Persisted per-step write-ahead/commit journal entry for idempotent crash recovery (`M5-2`).
+ */
+export type ReplayStepJournalEntry = { stepId: string; stepIndex: number; idempotencyKey: string; phase: string; beforeEvidence: string | null; afterEvidence: string | null; verified: boolean; updatedAtMs: number }
+export type ResearchOverview = { taskId: string; docCount: number; probes: InterfaceProbe[]; scripts: CommunityScript[] }
+export type SafeTraversalInput = { taskId: string; softwareId: string; targetPath: string }
+export type SaveCalibratedRegionsInput = { softwareId: string; proposalId: string; regions: RegionDraft[] }
+export type SavedRegion = { id: string; region: RegionDraft; snapshotCropPath: string; snapshotCropSha256: string }
+export type ScanJobId = { jobId: string }
+/**
  * Physical screen bounding box in Virtual Desktop pixel coordinates (`SPEC-M2` 3.1).
  */
 export type ScreenRect = { x: number; y: number; width: number; height: number }
+export type ScriptAdoptionDecision = "reference_only" | "recipe_only" | "direct_exec_authorized" | "rejected"
+export type ScriptChannelStep = { kind: "official_api"; probe_id: string; operation: string; params_json: string } | { kind: "cli"; probe_id: string; executable_rel_or_abs: string; args_template: string[]; timeout_ms: number } | { kind: "macro"; probe_id: string; macro_entry: string; params_json: string } | { kind: "uia"; uia_automation_id: string; uia_role: string; uia_name: string; uia_path: string } | { kind: "image_template"; bound_region_id: string; bound_snapshot_sha256: string; template_crop_path: string; threshold_bps: number }
+export type ScriptDispatchResult = { matched: boolean; scriptId: string | null; scriptSha256: string | null; revision: number | null; channelUsed: string | null; usedLlm: boolean; status: string; receipt: string }
 /**
  * IPC-safe health summary returned by `honey_sidecar_health`.
  */
@@ -501,7 +1046,9 @@ export type SoftwareAsset = { id: string; displayName: string; version: string; 
 /**
  * Discovery source for an installed Windows application candidate.
  */
-export type SoftwareSource = "registry" | "cua_list_apps" | "merged"
+export type SoftwareSource = "registry" | "cua_list_apps" | "shortcut_start_menu" | "shortcut_desktop" | "fixed_drive_heuristic" | "manual" | "merged"
+export type SolidifyScriptInput = { taskId: string; softwareId: string; capabilityNodeId: string; intent: string | null; steps: ScriptChannelStep[]; linkedWorkflowId: string | null; approveRevision: boolean }
+export type TraversalSummary = { indexed: number; blocked: number; expanded: number; truncated: boolean }
 /**
  * Clickable UIA element summary constrained inside an [`ActiveRegionLock`].
  */
@@ -518,6 +1065,13 @@ export type VerificationEvaluation = { verified: boolean; usedBoundsFallback: bo
  * Request payload for fetching and indexing web documentation via a policy-guarded Tier-2 adapter.
  */
 export type WebDocFetchInput = { softwareId: string; url: string; adapterKind: DocFetchAdapterKind; isThirdParty: boolean; userConsentedThirdParty: boolean; allowLargePayload: boolean }
+/**
+ * Live window metadata returned by [`WindowInspectorPort`].
+ */
+export type WindowSnapshot = { hwnd: number; pid: number; processName: string; windowTitle: string; bounds: ScreenRect; minimized: boolean; dpiScale: number }
+export type WindowStructure = { id: string; softwareId: string; windowKey: string; windowTitleSample: string; launchInstruction: string; launchConfirmed: boolean; baselineSnapshotPath: string; baselineSnapshotSha256: string; dpiScale: number; windowWidthPx: number; windowHeightPx: number; uiaCompleteness: string; autoNarrowedBy2B: boolean; reviewedAtMs: number }
+export type WindowStructureDetail = { window: WindowStructure; regions: SavedRegion[] }
+export type WindowStructureProposal = { proposalId: string; softwareId: string; hwnd: number; windowTitle: string; dpiScale: number; baselinePath: string; baselineSha256: string; width: number; height: number; uiaCompleteness: string; regions: RegionDraft[] }
 /**
  * Supported deterministic action kinds inside a workflow step (`SPEC-M3` 3.1).
  */

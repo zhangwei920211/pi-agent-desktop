@@ -44,6 +44,88 @@ use shell::{build_linux_tray, show_main_window};
 const DESKTOP_API_TOKEN_ENV: &str = "PI_DESKTOP_API_TOKEN";
 const DESKTOP_INSTANCE_ID_ENV: &str = "PI_DESKTOP_INSTANCE_ID";
 const DESKTOP_INSTANCE_ID_HEADER: &str = "x-pi-desktop-instance";
+const HONEY_APP_DATA_DIR_ENV: &str = "HONEY_APP_DATA_DIR";
+
+/// Resolves Honey's unified AppData root (`%APPDATA%\Honey` on Windows, `~/.local/share/honey` on POSIX).
+/// Honors a non-empty `override_dir` (`HONEY_APP_DATA_DIR`), else replaces a trailing
+/// `com.honey.desktop` bundle identifier segment with `Honey` (Windows) or `honey` (POSIX).
+pub(crate) fn resolve_honey_data_root_with_override(
+    app_data_dir: &Path,
+    override_dir: Option<&str>,
+) -> PathBuf {
+    if let Some(trimmed) = override_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(trimmed);
+    }
+    let target_segment = if cfg!(windows) { "Honey" } else { "honey" };
+    let is_bundle_id_leaf = app_data_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("com.honey.desktop"));
+    if is_bundle_id_leaf {
+        if let Some(parent) = app_data_dir.parent() {
+            return parent.join(target_segment);
+        }
+    }
+    app_data_dir.to_path_buf()
+}
+
+pub(crate) fn resolve_honey_data_root(app_data_dir: &Path) -> PathBuf {
+    let override_dir = env::var(HONEY_APP_DATA_DIR_ENV).ok();
+    resolve_honey_data_root_with_override(app_data_dir, override_dir.as_deref())
+}
+
+#[cfg(test)]
+mod honey_root_tests {
+    use super::resolve_honey_data_root_with_override;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn resolve_honey_data_root_replaces_bundle_id_and_honors_override() {
+        let override_path = resolve_honey_data_root_with_override(
+            Path::new("ignored/com.honey.desktop"),
+            Some("  D:/Custom/HoneyRoot  "),
+        );
+        assert_eq!(override_path, PathBuf::from("D:/Custom/HoneyRoot"));
+
+        if cfg!(windows) {
+            let win_default = resolve_honey_data_root_with_override(
+                Path::new(r"C:\Users\alice\AppData\Roaming\com.honey.desktop"),
+                Some("   "),
+            );
+            assert_eq!(
+                win_default,
+                PathBuf::from(r"C:\Users\alice\AppData\Roaming\Honey")
+            );
+
+            let win_already = resolve_honey_data_root_with_override(
+                Path::new(r"C:\Users\alice\AppData\Roaming\Honey"),
+                None,
+            );
+            assert_eq!(
+                win_already,
+                PathBuf::from(r"C:\Users\alice\AppData\Roaming\Honey")
+            );
+        } else {
+            let posix_default = resolve_honey_data_root_with_override(
+                Path::new("/home/alice/.local/share/com.honey.desktop"),
+                Some("   "),
+            );
+            assert_eq!(
+                posix_default,
+                PathBuf::from("/home/alice/.local/share/honey")
+            );
+
+            let posix_already = resolve_honey_data_root_with_override(
+                Path::new("/home/alice/.local/share/honey"),
+                None,
+            );
+            assert_eq!(
+                posix_already,
+                PathBuf::from("/home/alice/.local/share/honey")
+            );
+        }
+    }
+}
 #[cfg(not(feature = "custom-protocol"))]
 const DEV_SERVER_URL: &str = "http://127.0.0.1:30141";
 /// Preferred localhost port for the packaged Next server. Keeping this stable
@@ -136,7 +218,13 @@ fn explorer_compatible_path(path: &Path) -> PathBuf {
         let wide: Vec<u16> = simplified
             .as_os_str()
             .encode_wide()
-            .map(|unit| if unit == b'/' as u16 { b'\\' as u16 } else { unit })
+            .map(|unit| {
+                if unit == b'/' as u16 {
+                    b'\\' as u16
+                } else {
+                    unit
+                }
+            })
             .collect();
         PathBuf::from(OsString::from_wide(&wide))
     };
@@ -601,8 +689,16 @@ fn response_has_instance_id(response: &[u8], expected_instance_id: &str) -> bool
 #[cfg(feature = "custom-protocol")]
 fn response_mismatch_reason(response: &[u8]) -> String {
     let text = String::from_utf8_lossy(response);
-    match text.lines().next().map(str::trim).filter(|line| !line.is_empty()) {
-        Some(status) => format!("unexpected response: {}", status.chars().take(80).collect::<String>()),
+    match text
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        Some(status) => format!(
+            "unexpected response: {}",
+            status.chars().take(80).collect::<String>()
+        ),
         None => "empty response".to_string(),
     }
 }
@@ -794,7 +890,12 @@ fn server_log_tail(log_path: &Path) -> String {
         return String::new();
     };
     let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-    if io::Seek::seek(&mut file, io::SeekFrom::Start(len.saturating_sub(TAIL_BYTES))).is_err() {
+    if io::Seek::seek(
+        &mut file,
+        io::SeekFrom::Start(len.saturating_sub(TAIL_BYTES)),
+    )
+    .is_err()
+    {
         return String::new();
     }
     let mut bytes = Vec::new();
@@ -857,6 +958,8 @@ fn components_equal(a: std::path::Component<'_>, b: std::path::Component<'_>) ->
     }
 }
 
+// Honey Route 1 isolation guard (keep in sync with `desktop/server-launcher.cjs`
+// and `scripts/desktop-dev.mjs`).
 #[cfg(feature = "custom-protocol")]
 fn is_inside_legacy_pi_dir(candidate: &Path, home_dir: &Path) -> bool {
     let normalized_candidate = lexical_normalize_path(candidate);
@@ -925,7 +1028,8 @@ fn start_packaged_server(
         .open(&log_path)?;
     let stderr = stdout.try_clone()?;
 
-    let app_data_dir = child_process_compatible_path(&app.path().app_data_dir()?);
+    let raw_app_data_dir = child_process_compatible_path(&app.path().app_data_dir()?);
+    let app_data_dir = resolve_honey_data_root(&raw_app_data_dir);
     let (agent_dir, sessions_dir) = resolve_honey_agent_dirs(&app_data_dir);
     if let Ok(home_dir) = app.path().home_dir() {
         if is_inside_legacy_pi_dir(&agent_dir, &home_dir) {
@@ -983,11 +1087,15 @@ fn start_packaged_server(
     } else {
         SERVER_START_TIMEOUT
     };
-    if let Err(error) = wait_for_server(&mut child, address, desktop_instance_id, &log_path, timeout)
+    if let Err(error) =
+        wait_for_server(&mut child, address, desktop_instance_id, &log_path, timeout)
     {
         desktop_log(
             app,
-            &format!("server start failed: {error}\nserver.log tail:\n{}", server_log_tail(&log_path)),
+            &format!(
+                "server start failed: {error}\nserver.log tail:\n{}",
+                server_log_tail(&log_path)
+            ),
         );
         let server = DesktopServer::running(child);
         server.stop();
@@ -1001,7 +1109,10 @@ fn start_packaged_server(
 #[cfg(all(test, feature = "custom-protocol"))]
 mod tests {
     use super::shell::popup::PopupMenuEntry;
-    use super::{child_process_compatible_path, probe_server, response_has_instance_id, response_mismatch_reason};
+    use super::{
+        child_process_compatible_path, probe_server, response_has_instance_id,
+        response_mismatch_reason,
+    };
     use super::{logging::format_utc_millis, native_prefs::is_inline_frame_document};
 
     use std::path::{Path, PathBuf};
@@ -1025,7 +1136,10 @@ mod tests {
             response_mismatch_reason(b"HTTP/1.1 503 Service Unavailable\r\nx: y\r\n\r\n"),
             "unexpected response: HTTP/1.1 503 Service Unavailable"
         );
-        assert!(!response_has_instance_id(b"HTTP/1.1 503 Service Unavailable\r\n\r\n", "id"));
+        assert!(!response_has_instance_id(
+            b"HTTP/1.1 503 Service Unavailable\r\n\r\n",
+            "id"
+        ));
     }
 
     #[test]
@@ -1039,7 +1153,10 @@ mod tests {
         assert!(reason.starts_with("no response within"), "{reason}");
 
         // Nothing listening: the port is closed again by the time we probe.
-        let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap();
+        let closed = TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap();
         let reason = probe_server(closed, "id", wait, wait).unwrap_err();
         assert!(reason.starts_with("connect failed"), "{reason}");
     }
@@ -1124,7 +1241,12 @@ mod tests {
         let apps = apps.unwrap();
         for app in apps.as_array().expect("an array of apps") {
             let path = app["path"].as_str().expect("path");
-            for office in ["Microsoft Word.app", "Microsoft Excel.app", "Numbers.app", "Notes.app"] {
+            for office in [
+                "Microsoft Word.app",
+                "Microsoft Excel.app",
+                "Numbers.app",
+                "Notes.app",
+            ] {
                 assert!(!path.ends_with(office), "{path} only claims generic text");
             }
         }
@@ -1165,9 +1287,7 @@ mod tests {
     #[test]
     fn normalizes_windows_paths_for_explorer() {
         assert_eq!(
-            super::explorer_compatible_path(Path::new(
-                "C:/Projects/demo/docs/readme.md"
-            )),
+            super::explorer_compatible_path(Path::new("C:/Projects/demo/docs/readme.md")),
             PathBuf::from(r"C:\Projects\demo\docs\readme.md")
         );
         assert_eq!(
@@ -1241,7 +1361,10 @@ mod tests {
             .map(|(k, v)| (k.to_os_string(), v.map(|val| val.to_os_string())))
             .collect();
 
-        assert_eq!(envs.get(std::ffi::OsStr::new("PI_PACKAGE_DIR")), Some(&None));
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("PI_PACKAGE_DIR")),
+            Some(&None)
+        );
         assert_eq!(envs.get(std::ffi::OsStr::new("NODE_OPTIONS")), Some(&None));
         assert_eq!(
             envs.get(std::ffi::OsStr::new("PI_CODING_AGENT_DIR")),
@@ -1382,6 +1505,8 @@ fn read_lock_pid(path: &Path) -> Option<i32> {
 #[cfg(target_os = "linux")]
 fn focus_existing_instance(path: &Path) -> bool {
     if let Some(pid) = read_lock_pid(path) {
+        // SAFETY: `pid` is a validated positive PID verified by `process_is_our_app(pid)`;
+        // signal `0` performs only a POSIX existence/permission check without delivering a signal.
         if process_is_our_app(pid) && unsafe { libc::kill(pid, 0) } == 0 {
             // The primary's focus monitor polls this file (see
             // `spawn_focus_monitor`); the secondary never signals it.
@@ -1427,7 +1552,11 @@ fn ensure_single_instance() -> bool {
     // never displaced by a mistaken cleanup.
     if path.exists() {
         let owner_live = read_lock_pid(&path)
-            .map(|pid| process_is_our_app(pid) && unsafe { libc::kill(pid, 0) } == 0)
+            .map(|pid| {
+                // SAFETY: `pid` is a validated positive PID verified by `process_is_our_app(pid)`;
+                // signal `0` performs only a liveness probe without sending a signal.
+                process_is_our_app(pid) && unsafe { libc::kill(pid, 0) } == 0
+            })
             .unwrap_or(false);
         if !owner_live {
             let _ = fs::remove_file(&path);
@@ -1481,10 +1610,76 @@ fn spawn_focus_monitor(app: AppHandle) {
     });
 }
 
+/// Headless stdio JSON-RPC entry point. Builds a real [`HoneyState`] rooted at
+/// the resolved Honey app-data dir (no Tauri webview involved), then hands off
+/// to [`honey::stdio_shell::run_stdio_loop`]. Any startup error is reported as
+/// a single JSON-RPC error line on stdout before exiting, so headless callers
+/// get a machine-readable failure instead of a silent hang.
+fn run_stdio_headless() {
+    use std::sync::Arc;
+
+    // Resolve the same app-data root the Tauri path uses, so state persisted
+    // by the GUI (db, adapters.toml, model cache) is visible to stdio callers.
+    let app_data_dir = if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Honey")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("honey")
+    };
+
+    let clock = crate::honey::error::SystemClock::arc();
+    let honey_state = match crate::honey::HoneyState::open(app_data_dir.clone(), clock, None) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            // Emit a single JSON-RPC error so the headless caller can parse it.
+            let resp = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32000, "message": format!("HoneyState::open failed: {e}") }
+            });
+            let _ = writeln!(
+                std::io::stdout(),
+                "{}",
+                serde_json::to_string(&resp).unwrap_or_default()
+            );
+            std::process::exit(1);
+        }
+    };
+
+    if let Err(e) = crate::honey::stdio_shell::run_stdio_loop(honey_state) {
+        let resp = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": { "code": -32000, "message": format!("stdio loop error: {e}") }
+        });
+        let _ = writeln!(
+            std::io::stdout(),
+            "{}",
+            serde_json::to_string(&resp).unwrap_or_default()
+        );
+        std::process::exit(1);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     mark_process_start();
     install_panic_hook();
+
+    // Headless stdio JSON-RPC mode: `pi-agent-desktop.exe --stdio` runs the
+    // newline-delimited JSON-RPC loop on stdin/stdout instead of launching the
+    // Tauri webview. This is the mainstream-harness seam (ACP / OpenHands SDK
+    // style) that lets CI, editors, or external agents drive Honey without a GUI.
+    // See `honey::stdio_shell` for the protocol contract and the method list.
+    if std::env::args().any(|arg| arg == "--stdio") {
+        run_stdio_headless();
+        return;
+    }
 
     // Become the single instance (Linux). If another live instance owns the
     // lock, focus it and exit without starting a second server/window.
@@ -1559,7 +1754,7 @@ pub fn run() {
             };
             let Some(action) = action else { return };
             if let Err(error) = app.emit("pi-agent-menu-action", action) {
-                eprintln!("Pi Agent menu action failed: {error}");
+                desktop_log(app, &format!("Pi Agent menu action failed: {error}"));
             }
         })
         .manage(CloseQuits(Mutex::new(false)))
@@ -1587,6 +1782,31 @@ pub fn run() {
             honey::honey_check_adapter_health,
             honey::honey_update_adapter_config,
             honey::honey_scan_installed_software,
+            honey::honey_enqueue_onboarding_software,
+            honey::honey_get_onboarding_state,
+            honey::honey_advance_or_pause_onboarding,
+            honey::honey_run_builtin_interface_probes,
+            honey::honey_submit_live_probe_draft,
+            honey::honey_execute_approved_live_probe,
+            honey::honey_decide_interface_adoption,
+            honey::honey_register_community_script,
+            honey::honey_decide_community_script_adoption,
+            honey::honey_confirm_launch_instruction,
+            honey::honey_preregister_window_regions,
+            honey::honey_save_calibrated_regions,
+            honey::honey_list_window_structures,
+            honey::honey_traverse_and_index_tree,
+            honey::honey_solidify_capability_script,
+            honey::honey_list_capability_scripts,
+            honey::honey_dispatch_capability_script,
+            honey::honey_get_capability_ledger,
+            honey::honey_annotate_ledger_entry,
+            honey::honey_export_capability_ledger,
+            honey::honey_clear_software_bundle,
+            honey::honey_export_software_bundle,
+            honey::honey_start_cross_scan,
+            honey::honey_cancel_cross_scan,
+            honey::honey_crawl_software_uia,
             honey::honey_register_software,
             honey::honey_list_software,
             honey::honey_set_practice_dir,
@@ -1598,26 +1818,50 @@ pub fn run() {
             honey::honey_upsert_capability_tree,
             honey::honey_query_capabilities,
             honey::honey_get_software_coverage_stats,
+            honey::honey_list_engines,
+            honey::honey_check_engine_health,
+            honey::honey_get_routing_settings,
+            honey::honey_update_routing_settings,
+            honey::honey_explain_route,
+            honey::honey_get_input_status,
+            honey::honey_emergency_stop,
+            honey::honey_resume_input,
+            honey::honey_picker_ready,
             honey::honey_open_region_picker,
             honey::honey_confirm_region_selection,
+            honey::honey_confirm_logical_region_selection,
+            honey::honey_close_region_picker,
             honey::honey_clear_region_lock,
             honey::honey_get_active_region_lock,
+            honey::honey_capture_region_snapshot,
             honey::honey_inspect_region_uia,
+            honey::honey_issue_impulse_consent_token,
             honey::honey_execute_guarded_action,
+            honey::honey_read_capture_preview,
             honey::honey_invoke_ecosystem_bridge,
             honey::honey_create_workflow_draft,
             honey::honey_update_workflow_step,
+            honey::honey_add_workflow_step,
+            honey::honey_delete_workflow_step,
+            honey::honey_reorder_workflow_steps,
             honey::honey_solidify_workflow,
             honey::honey_list_workflows,
             honey::honey_get_workflow_detail,
+            honey::honey_rebind_workflow_region,
             honey::honey_replay_workflow,
-            honey::honey_cancel_replay
+            honey::honey_resume_replay,
+            honey::honey_replay_status,
+            honey::honey_get_replay_run,
+            honey::honey_cancel_replay,
+            honey::honey_reset_circuit,
+            honey::honey_list_audit_events
         ])
         .setup(move |app| {
-            let honey_app_data_dir = app
+            let raw_app_data_dir = app
                 .path()
                 .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("honey-fallback"));
+                .unwrap_or_else(|_| std::env::temp_dir().join("com.honey.desktop"));
+            let honey_app_data_dir = resolve_honey_data_root(&raw_app_data_dir);
             let honey_resource_dir = app.path().resource_dir().ok();
             let honey_state = match honey::HoneyState::open(
                 honey_app_data_dir.clone(),
@@ -1639,7 +1883,17 @@ pub fn run() {
                     )?
                 }
             };
+            if honey_state.db().db_path().is_some() {
+                if let Err(err) = honey_state.onboarding().recover() {
+                    desktop_log(
+                        app.handle(),
+                        &format!("Honey onboarding recovery failed: {err}"),
+                    );
+                }
+            }
             app.manage(honey_state);
+            #[cfg(windows)]
+            honey::input_arbiter::watch(app.handle().clone());
             desktop_log(
                 app.handle(),
                 &format!(
@@ -1726,7 +1980,27 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == honey::region_picker::REGION_PICKER_WINDOW_LABEL {
+                match event {
+                    tauri::WindowEvent::Focused(true) => {
+                        desktop_log(window.app_handle(), "Honey picker focused")
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        desktop_log(window.app_handle(), "Honey picker destroyed")
+                    }
+                    _ => {}
+                }
+            }
             if window.label() == WINDOW_LABEL {
+                if matches!(
+                    event,
+                    tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }
+                ) {
+                    let handle = window.app_handle().clone();
+                    std::thread::spawn(move || {
+                        honey::region_picker::close_region_picker_window(&handle)
+                    });
+                }
                 if let tauri::WindowEvent::Destroyed = event {
                     shell::on_main_window_destroyed(window.app_handle());
                 }
@@ -1757,13 +2031,11 @@ pub fn run() {
             api.prevent_exit();
         }
         RunEvent::Exit => {
+            honey::input_arbiter::stop(app_handle);
             desktop_log(app_handle, "exit");
             if let Some(honey_state) = app_handle.try_state::<honey::HoneyState>() {
                 if let Err(err) = honey_state.sidecar().shutdown_all() {
-                    desktop_log(
-                        app_handle,
-                        &format!("honey sidecar shutdown error: {err}"),
-                    );
+                    desktop_log(app_handle, &format!("honey sidecar shutdown error: {err}"));
                 }
             }
             #[cfg(target_os = "linux")]

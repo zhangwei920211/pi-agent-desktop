@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 
@@ -61,6 +62,12 @@ export const PAYLOAD_RULES = [
  * allowlisted anywhere, so this list cannot hide a key.
  */
 export const PAYLOAD_ALLOWED = [
+  {
+    rule: "private-key",
+    path: /(^|\/)windows-mcp\/Lib\/site-packages\/cryptography\/hazmat\/primitives\/serialization\/ssh\.py$/,
+    sha256: "b01d1b8c833108619e39c1714eb178ad159d65a463f7d95c89dd36b8b5f9f9fd",
+    reason: "Pinned cryptography SSH parser defines the _SK_START and _SK_END byte delimiters. Any different source must be reviewed again.",
+  },
   {
     rule: "private-key",
     path: /(^|\/)node_modules\/npm\/(docs|man)\//,
@@ -147,9 +154,9 @@ export async function scanPayload(root, options = {}) {
   const allowed = [];
   let files = 0;
 
-  const record = (rule, path, extra = {}) => {
+  const record = (rule, path, extra = {}, content) => {
     const entry = allowedBy(rule.id, path);
-    if (entry) {
+    if (entry && (!entry.sha256 || (content && createHash("sha256").update(content).digest("hex") === entry.sha256))) {
       allowed.push({ rule: rule.id, path, reason: entry.reason });
       return;
     }
@@ -191,7 +198,7 @@ export async function scanPayload(root, options = {}) {
       for (const rule of PAYLOAD_RULES) {
         if (!rule.matchesContent) continue;
         if (rule.needle && !buffer.includes(rule.needle, 0, "latin1")) continue;
-        if (rule.matchesContent(decoded())) record(rule, path);
+        if (rule.matchesContent(decoded())) record(rule, path, {}, buffer);
       }
       if (buffer.includes("PRIVATE KEY-----", 0, "latin1") && ARMOURED_KEY_BODY.test(decoded())) {
         findings.push({

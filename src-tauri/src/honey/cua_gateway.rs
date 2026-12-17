@@ -21,9 +21,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const MIN_UNTRUSTED_BOUNDS_TOLERANCE_PX: f64 = 12.0;
 
 /// Physical pixel bounding rectangle `[x, y, width, height]` in virtual screen coordinates.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CropRegion {
     pub x: i32,
@@ -66,9 +64,7 @@ pub struct ObservationPack {
 }
 
 /// Conservative `verify_state` predicate verdict mirroring `cua-driver-contract`.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationStatus {
     Satisfied,
@@ -77,9 +73,7 @@ pub enum VerificationStatus {
 }
 
 /// Structured unknown reason returned by `cua-driver` `verify_state`.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum UnknownReason {
     InvalidPredicate,
@@ -124,7 +118,23 @@ pub struct VerificationEvaluation {
 
 /// Extracted `cua-driver` `tools/call` transport port for live stdio MCP or deterministic unit mocks.
 pub trait CuaRpcTransport: Send + Sync {
-    fn send_request(&self, method: &str, params: serde_json::Value) -> HoneyResult<serde_json::Value>;
+    // Only the desktop router can authorize a focus transfer. Never forward
+    // it as an unchecked tool call to a standalone sidecar.
+    fn bring_to_front(&self, _target: &CuaActionTarget) -> HoneyResult<()> {
+        Err(HoneyError::WindowLost("focus handoff unavailable".into()))
+    }
+
+    fn bind_capture(&self, _window: CropRegion, _allowed: CropRegion) -> HoneyResult<()> {
+        Ok(())
+    }
+    fn pin_engine(&self, _engine: &str) -> HoneyResult<()> {
+        Ok(())
+    }
+    fn send_request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> HoneyResult<serde_json::Value>;
 }
 
 struct RpcJob {
@@ -137,6 +147,9 @@ struct RpcJob {
 pub struct StdioCuaTransport {
     tx: mpsc::Sender<RpcJob>,
     next_id: AtomicU64,
+    owner: SidecarManager,
+    #[cfg(windows)]
+    _job: std::os::windows::io::OwnedHandle,
 }
 
 impl StdioCuaTransport {
@@ -145,20 +158,31 @@ impl StdioCuaTransport {
     pub fn spawn(sidecar: &SidecarManager) -> HoneyResult<Self> {
         let resolution = sidecar.resolve_binary()?;
         let mut cmd = Command::new(&resolution.driver_exe);
-        cmd.args(["mcp", "--direct"])
-            .stdin(Stdio::piped())
+        cmd.args(["mcp", "--direct"]);
+        Self::launch(
+            cmd,
+            sidecar.clone(),
+            super::sidecar::EXPECTED_MCP_SERVER_NAME,
+        )
+    }
+
+    pub(super) fn launch(
+        mut cmd: Command,
+        sidecar: SidecarManager,
+        expected: &'static str,
+    ) -> HoneyResult<Self> {
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
         let mut child = cmd.spawn().map_err(|err| {
-            HoneyError::SidecarUnavailable(format!(
-                "failed to spawn cua-driver sidecar {}: {err}",
-                resolution.driver_exe.display()
-            ))
+            HoneyError::SidecarUnavailable(format!("failed to start desktop engine: {err}"))
         })?;
 
+        #[cfg(windows)]
+        let job = super::input_arbiter::contain(&mut child)?;
         let mut stdin = child.stdin.take().ok_or_else(|| {
             HoneyError::SidecarUnavailable("cua-driver child missing piped stdin".to_owned())
         })?;
@@ -167,6 +191,7 @@ impl StdioCuaTransport {
         })?;
 
         sidecar.register_child(child)?;
+        let sidecar_cleanup = sidecar.clone();
 
         let (tx, mut rx) = mpsc::channel::<RpcJob>(32);
         std::thread::Builder::new()
@@ -189,7 +214,18 @@ impl StdioCuaTransport {
                     rpc_id,
                     "initialize",
                     &init_params,
-                );
+                )
+                .and_then(|info| {
+                    let server = &info["serverInfo"];
+                    if server["name"] != expected
+                        || (expected == "agent-desktop" && server["version"] != "1.4.1")
+                    {
+                        return Err(HoneyError::ContractMismatch(format!(
+                            "unexpected {expected} MCP server identity"
+                        )));
+                    }
+                    Ok(info)
+                });
                 rpc_id = rpc_id.saturating_add(1);
 
                 if init_res.is_ok() {
@@ -204,11 +240,15 @@ impl StdioCuaTransport {
                     }
                 }
 
-                while let Some(job) = rx.blocking_recv() {
-                    if let Err(ref init_err) = init_res {
-                        let _ = job.reply_tx.send(Err(init_err.clone()));
-                        continue;
+                if let Err(init_err) = init_res {
+                    if let Some(job) = rx.blocking_recv() {
+                        let _ = job.reply_tx.send(Err(init_err));
                     }
+                    let _ = sidecar_cleanup.shutdown_all();
+                    return;
+                }
+
+                while let Some(job) = rx.blocking_recv() {
                     let id = rpc_id;
                     rpc_id = rpc_id.saturating_add(1);
                     let outcome = write_and_wait_jsonrpc(
@@ -218,8 +258,13 @@ impl StdioCuaTransport {
                         &job.method,
                         &job.params,
                     );
+                    let is_io_err = matches!(outcome, Err(HoneyError::SidecarUnavailable(_)));
                     let _ = job.reply_tx.send(outcome);
+                    if is_io_err {
+                        break;
+                    }
                 }
+                let _ = sidecar_cleanup.shutdown_all();
             })
             .map_err(|err| {
                 HoneyError::Internal(format!("failed to start cua stdio worker thread: {err}"))
@@ -228,13 +273,36 @@ impl StdioCuaTransport {
         Ok(Self {
             tx,
             next_id: AtomicU64::new(2),
+            owner: sidecar,
+            #[cfg(windows)]
+            _job: job,
         })
     }
 }
 
+impl Drop for StdioCuaTransport {
+    fn drop(&mut self) {
+        let _ = self.owner.shutdown_all();
+    }
+}
+
 impl CuaRpcTransport for StdioCuaTransport {
-    fn send_request(&self, method: &str, params: serde_json::Value) -> HoneyResult<serde_json::Value> {
+    fn send_request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> HoneyResult<serde_json::Value> {
         let _seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let timeout = if method == "tools/list"
+            || params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .is_some_and(|n| n == "get_window_state")
+        {
+            std::time::Duration::from_secs(15)
+        } else {
+            std::time::Duration::from_secs(8)
+        };
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         let job = RpcJob {
             method: method.to_owned(),
@@ -242,10 +310,15 @@ impl CuaRpcTransport for StdioCuaTransport {
             reply_tx,
         };
         self.tx.try_send(job).map_err(|err| {
-            HoneyError::SidecarUnavailable(format!("cua stdio request queue saturated or closed: {err}"))
+            HoneyError::SidecarUnavailable(format!(
+                "cua stdio request queue saturated or closed: {err}"
+            ))
         })?;
-        reply_rx.recv().map_err(|err| {
-            HoneyError::SidecarUnavailable(format!("cua stdio response channel closed: {err}"))
+        reply_rx.recv_timeout(timeout).map_err(|err| {
+            HoneyError::SidecarUnavailable(format!(
+                "cua stdio RPC `{method}` timed out or channel closed after {}s: {err}",
+                timeout.as_secs()
+            ))
         })?
     }
 }
@@ -265,11 +338,12 @@ fn write_and_wait_jsonrpc(
     });
     let line = serde_json::to_string(&payload)
         .map_err(|err| HoneyError::Internal(format!("failed to encode json-rpc request: {err}")))?;
-    writeln!(stdin, "{line}")
-        .map_err(|err| HoneyError::SidecarUnavailable(format!("cua-driver stdin write failed: {err}")))?;
-    stdin
-        .flush()
-        .map_err(|err| HoneyError::SidecarUnavailable(format!("cua-driver stdin flush failed: {err}")))?;
+    writeln!(stdin, "{line}").map_err(|err| {
+        HoneyError::SidecarUnavailable(format!("cua-driver stdin write failed: {err}"))
+    })?;
+    stdin.flush().map_err(|err| {
+        HoneyError::SidecarUnavailable(format!("cua-driver stdin flush failed: {err}"))
+    })?;
 
     let mut raw_line = String::new();
     loop {
@@ -305,7 +379,10 @@ fn write_and_wait_jsonrpc(
             )));
         }
 
-        return Ok(msg.get("result").cloned().unwrap_or(serde_json::Value::Null));
+        return Ok(msg
+            .get("result")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null));
     }
 }
 
@@ -330,6 +407,20 @@ impl CuaGateway {
         }
     }
 
+    pub fn pin_engine(&self, engine: &str) -> HoneyResult<()> {
+        self.transport.pin_engine(engine)
+    }
+
+    pub(super) fn bring_to_front(
+        &self,
+        target: &CuaActionTarget,
+        window: CropRegion,
+        allowed: CropRegion,
+    ) -> HoneyResult<()> {
+        self.transport.bind_capture(window, allowed)?;
+        self.transport.bring_to_front(target)
+    }
+
     pub fn captures_dir(&self) -> &Path {
         &self.captures_dir
     }
@@ -350,6 +441,30 @@ impl CuaGateway {
         extract_mcp_tool_payload(tool_name, raw_result)
     }
 
+    /// Lists currently open desktop windows via `cua-driver` `list_windows`.
+    pub fn list_windows(
+        &self,
+        pid: Option<u32>,
+        on_screen_only: Option<bool>,
+    ) -> HoneyResult<serde_json::Value> {
+        let mut args = serde_json::Map::new();
+        if let Some(pid) = pid {
+            args.insert("pid".to_owned(), serde_json::json!(pid));
+        }
+        if let Some(on_screen_only) = on_screen_only {
+            args.insert(
+                "on_screen_only".to_owned(),
+                serde_json::Value::Bool(on_screen_only),
+            );
+        }
+        self.call_tool("list_windows", serde_json::Value::Object(args))
+    }
+
+    /// Lists running and installed desktop/UWP applications via `cua-driver` `list_apps`.
+    pub fn list_apps(&self) -> HoneyResult<serde_json::Value> {
+        self.call_tool("list_apps", serde_json::json!({}))
+    }
+
     /// Captures window UIA/screenshot directly to disk via `include_screenshot: false` + `screenshot_out_file`.
     pub fn get_window_state(
         &self,
@@ -365,6 +480,7 @@ impl CuaGateway {
             "session": session_id,
             "include_accessibility_tree": true,
             "include_screenshot": false,
+            "tree_format": "elements",
             "max_elements": max_elements
         });
         if let Some(out) = screenshot_out_file {
@@ -396,13 +512,16 @@ impl CuaGateway {
         let raw_path = self.captures_dir.join(format!("{capture_id}-raw.png"));
         let cropped_path = self.captures_dir.join(format!("{capture_id}.png"));
 
-        let state_output = self.get_window_state(
-            session_id,
-            pid,
-            window_id,
-            250,
-            Some(&raw_path),
-        )?;
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(raw_path.clone());
+        self.transport.bind_capture(window_bounds, allowed_rect)?;
+        let state_output =
+            self.get_window_state(session_id, pid, window_id, 250, Some(&raw_path))?;
 
         let disk_source = state_output
             .get("screenshot_file_path")
@@ -411,7 +530,7 @@ impl CuaGateway {
             .map(PathBuf::from)
             .unwrap_or_else(|| raw_path.clone());
 
-        if !disk_source.is_file() {
+        if disk_source != raw_path || !disk_source.is_file() {
             return Err(HoneyError::SidecarUnavailable(format!(
                 "cua-driver get_window_state did not materialize screenshot file at {}",
                 disk_source.display()
@@ -420,7 +539,11 @@ impl CuaGateway {
 
         crop_png_to_region(
             &disk_source,
-            window_bounds,
+            if state_output["honey_region_only"] == true {
+                allowed_rect
+            } else {
+                window_bounds
+            },
             allowed_rect,
             &cropped_path,
             &capture_id,
@@ -653,7 +776,7 @@ impl CuaGateway {
     }
 }
 
-fn extract_mcp_tool_payload(
+pub(super) fn extract_mcp_tool_payload(
     tool_name: &str,
     result: serde_json::Value,
 ) -> HoneyResult<serde_json::Value> {
@@ -677,7 +800,7 @@ fn extract_mcp_tool_payload(
     };
 
     if is_error {
-        return Err(HoneyError::SidecarUnavailable(format!(
+        return Err(HoneyError::ToolFailed(format!(
             "cua-driver tool `{tool_name}` failed: {payload}"
         )));
     }
@@ -703,10 +826,18 @@ pub fn crop_png_to_region(
     })?;
     let (img_w, img_h) = img.dimensions();
 
-    let win_right = window_bounds.x.saturating_add(i32::try_from(window_bounds.width).unwrap_or(i32::MAX));
-    let win_bottom = window_bounds.y.saturating_add(i32::try_from(window_bounds.height).unwrap_or(i32::MAX));
-    let rect_right = allowed_rect.x.saturating_add(i32::try_from(allowed_rect.width).unwrap_or(i32::MAX));
-    let rect_bottom = allowed_rect.y.saturating_add(i32::try_from(allowed_rect.height).unwrap_or(i32::MAX));
+    let win_right = window_bounds
+        .x
+        .saturating_add(i32::try_from(window_bounds.width).unwrap_or(i32::MAX));
+    let win_bottom = window_bounds
+        .y
+        .saturating_add(i32::try_from(window_bounds.height).unwrap_or(i32::MAX));
+    let rect_right = allowed_rect
+        .x
+        .saturating_add(i32::try_from(allowed_rect.width).unwrap_or(i32::MAX));
+    let rect_bottom = allowed_rect
+        .y
+        .saturating_add(i32::try_from(allowed_rect.height).unwrap_or(i32::MAX));
 
     let ix1 = window_bounds.x.max(allowed_rect.x);
     let iy1 = window_bounds.y.max(allowed_rect.y);
@@ -719,10 +850,15 @@ pub fn crop_png_to_region(
         ));
     }
 
-    let rel_x = u32::try_from((ix1 - window_bounds.x).max(0)).unwrap_or(0);
-    let rel_y = u32::try_from((iy1 - window_bounds.y).max(0)).unwrap_or(0);
-    let desired_w = u32::try_from(ix2 - ix1).unwrap_or(1);
-    let desired_h = u32::try_from(iy2 - iy1).unwrap_or(1);
+    let sx = f64::from(img_w) / f64::from(window_bounds.width);
+    let sy = f64::from(img_h) / f64::from(window_bounds.height);
+    let rel_x = (f64::from(ix1 - window_bounds.x) * sx).ceil() as u32;
+    let rel_y = (f64::from(iy1 - window_bounds.y) * sy).ceil() as u32;
+    let desired_w = ((f64::from(ix2 - window_bounds.x) * sx).floor() as u32).saturating_sub(rel_x);
+    let desired_h = ((f64::from(iy2 - window_bounds.y) * sy).floor() as u32).saturating_sub(rel_y);
+    if desired_w == 0 || desired_h == 0 {
+        return Err(HoneyError::OutOfRegion("empty scaled crop".into()));
+    }
 
     if rel_x >= img_w || rel_y >= img_h {
         return Err(HoneyError::OutOfRegion(
@@ -797,7 +933,10 @@ mod tests {
     impl ScriptedTransport {
         fn new<F>(handler: F) -> Self
         where
-            F: Fn(&str, &serde_json::Value) -> HoneyResult<serde_json::Value> + Send + Sync + 'static,
+            F: Fn(&str, &serde_json::Value) -> HoneyResult<serde_json::Value>
+                + Send
+                + Sync
+                + 'static,
         {
             Self {
                 calls: Mutex::new(Vec::new()),
@@ -816,13 +955,10 @@ mod tests {
             method: &str,
             params: serde_json::Value,
         ) -> HoneyResult<serde_json::Value> {
-            self.calls
-                .lock()
-                .expect("lock calls")
-                .push(RecordedCall {
-                    method: method.to_owned(),
-                    params: params.clone(),
-                });
+            self.calls.lock().expect("lock calls").push(RecordedCall {
+                method: method.to_owned(),
+                params: params.clone(),
+            });
             (self.handler)(method, &params)
         }
     }
@@ -839,6 +975,7 @@ mod tests {
             match name {
                 "get_window_state" => {
                     assert_eq!(args["include_screenshot"], serde_json::json!(false));
+                    assert_eq!(args["tree_format"], serde_json::json!("elements"));
                     let out = args["screenshot_out_file"]
                         .as_str()
                         .expect("screenshot_out_file");
@@ -891,6 +1028,12 @@ mod tests {
         assert_eq!(pack.height, 80);
         assert!(pack.cropped_to_region);
         assert!(Path::new(&pack.file_path).is_file());
+        assert_eq!(
+            std::fs::read_dir(gateway.captures_dir())
+                .expect("captures")
+                .count(),
+            1
+        );
         assert_eq!(pack.sha256.len(), 64);
 
         let encoded = serde_json::to_string(&pack).expect("serialize pack");
@@ -1006,7 +1149,11 @@ mod tests {
                 }
             }))
         }));
-        let strict_gw = CuaGateway::new(strict_reject, dir.path().join("captures2"), Arc::new(FixedClock::new(1)));
+        let strict_gw = CuaGateway::new(
+            strict_reject,
+            dir.path().join("captures2"),
+            Arc::new(FixedClock::new(1)),
+        );
         let rejected = strict_gw
             .verify_state_conservative(
                 "sess-verify",
@@ -1027,12 +1174,13 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires live cua-driver binary; run with --ignored"]
     fn live_cua_driver_mcp_smoke_probe_and_list_windows() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sidecar = SidecarManager::from_app_paths(None);
-        if sidecar.resolve_binary().is_err() {
-            return;
-        }
+        let _resolution = sidecar
+            .resolve_binary()
+            .expect("resolve live cua-driver binary for ignored smoke test");
 
         let health = sidecar.probe_health().expect("probe live cua-driver");
         assert!(health.available && health.contract_matched);

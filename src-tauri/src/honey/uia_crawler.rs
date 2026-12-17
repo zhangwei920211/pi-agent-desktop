@@ -1,15 +1,15 @@
 use std::collections::HashSet;
 
 use crate::honey::asset_repo::{CapabilityNodeInput, CapabilitySourceKind, NodeKind};
+use crate::honey::cua_gateway::CuaGateway;
 use crate::honey::error::{HoneyError, HoneyResult};
+use crate::honey::region::ScreenRect;
 
 /// Budget escalation ladder used to recover from truncated or degraded UIA tree captures.
 pub const ESCALATION_MAX_ELEMENTS: [u32; 3] = [250, 750, 2000];
 
 /// Completion state of a UIA crawl after budget escalation.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum CrawlStatus {
     Complete,
@@ -29,6 +29,8 @@ pub struct UiaRawElement {
     pub shortcut: Option<String>,
     pub description: Option<String>,
     pub depth: u32,
+    #[serde(default)]
+    pub frame: Option<ScreenRect>,
 }
 
 /// Window UIA snapshot mirroring `cua-driver` completeness and degradation signals.
@@ -54,9 +56,232 @@ pub struct CrawlResult {
     pub nodes: Vec<CapabilityNodeInput>,
 }
 
+/// IPC summary returned by `honey_crawl_software_uia`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CrawlUiaSummary {
+    pub status: CrawlStatus,
+    pub attempts: u32,
+    pub final_max_elements: u32,
+    pub reason: Option<String>,
+    pub discovered_count: u32,
+    pub upserted_count: u32,
+}
+
 /// Port decoupling UIA window tree reads from the `cua-driver` stdio MCP sidecar transport.
 pub trait UiaTreeFetcherPort: Send + Sync {
     fn fetch_window_state(&self, hwnd: u64, max_elements: u32) -> HoneyResult<UiaSnapshot>;
+}
+
+/// Live UIA tree fetcher backed by `&CuaGateway`.
+pub struct CuaUiaTreeFetcher<'a> {
+    gateway: &'a CuaGateway,
+    session_id: &'a str,
+    pid: u32,
+}
+
+impl<'a> CuaUiaTreeFetcher<'a> {
+    pub fn new(gateway: &'a CuaGateway, session_id: &'a str, pid: u32) -> Self {
+        Self {
+            gateway,
+            session_id,
+            pid,
+        }
+    }
+}
+
+impl UiaTreeFetcherPort for CuaUiaTreeFetcher<'_> {
+    fn fetch_window_state(&self, hwnd: u64, max_elements: u32) -> HoneyResult<UiaSnapshot> {
+        let payload =
+            self.gateway
+                .get_window_state(self.session_id, self.pid, hwnd, max_elements, None)?;
+        Ok(parse_uia_snapshot_from_window_state(&payload))
+    }
+}
+
+/// Parses `cua-driver get_window_state` `structuredContent` into a [`UiaSnapshot`].
+pub fn parse_uia_snapshot_from_window_state(payload: &serde_json::Value) -> UiaSnapshot {
+    let elements_complete = payload
+        .get("elements_complete")
+        .or_else(|| payload.get("elementsComplete"))
+        .and_then(|v| v.as_bool());
+    let degraded = payload
+        .get("degraded")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let degraded_reason = payload
+        .get("degraded_reason")
+        .or_else(|| payload.get("degradedReason"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let truncated = payload.get("truncated").and_then(|v| v.as_bool());
+    let truncation_reason = payload
+        .get("truncation_reason")
+        .or_else(|| payload.get("truncationReason"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let elements = payload
+        .get("elements")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter_map(|(idx, item)| parse_raw_uia_element(idx, item))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    UiaSnapshot {
+        elements_complete,
+        degraded,
+        degraded_reason,
+        truncated,
+        truncation_reason,
+        elements,
+    }
+}
+
+fn parse_raw_uia_element(idx: usize, item: &serde_json::Value) -> Option<UiaRawElement> {
+    let id = item
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            item.get("element_index")
+                .or_else(|| item.get("elementIndex"))
+                .and_then(|v| {
+                    v.as_u64().map(|n| n.to_string()).or_else(|| {
+                        v.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                })
+        })
+        .or_else(|| {
+            item.get("element_token")
+                .or_else(|| item.get("elementToken"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| format!("el-{idx}"));
+
+    let parent_id = item
+        .get("parent_id")
+        .or_else(|| item.get("parentId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            item.get("parent_index")
+                .or_else(|| item.get("parentIndex"))
+                .and_then(|v| {
+                    v.as_u64().map(|n| n.to_string()).or_else(|| {
+                        v.as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+                })
+        });
+
+    let role = item
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Unknown")
+        .trim()
+        .to_owned();
+    let name = item
+        .get("name")
+        .or_else(|| item.get("label"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let automation_id = item
+        .get("automation_id")
+        .or_else(|| item.get("automationId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let uia_path = item
+        .get("uia_path")
+        .or_else(|| item.get("uiaPath"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let shortcut = item
+        .get("shortcut")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let description = item
+        .get("description")
+        .or_else(|| item.get("value"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let depth = item
+        .get("depth")
+        .and_then(|v| v.as_u64())
+        .and_then(|d| u32::try_from(d).ok())
+        .unwrap_or(0);
+    let frame = parse_raw_element_frame(item);
+
+    Some(UiaRawElement {
+        id,
+        parent_id,
+        role,
+        name,
+        automation_id,
+        uia_path,
+        shortcut,
+        description,
+        depth,
+        frame,
+    })
+}
+
+fn parse_raw_element_frame(item: &serde_json::Value) -> Option<ScreenRect> {
+    let rect_obj = item
+        .get("frame")
+        .or_else(|| item.get("bounds"))
+        .or_else(|| item.get("rect"))?;
+    let x = rect_obj.get("x")?.as_f64()?.round() as i32;
+    let y = rect_obj.get("y")?.as_f64()?.round() as i32;
+    let width = rect_obj
+        .get("width")
+        .or_else(|| rect_obj.get("w"))?
+        .as_f64()?
+        .round()
+        .max(0.0) as u32;
+    let height = rect_obj
+        .get("height")
+        .or_else(|| rect_obj.get("h"))?
+        .as_f64()?
+        .round()
+        .max(0.0) as u32;
+    let rect = ScreenRect {
+        x,
+        y,
+        width,
+        height,
+    };
+    rect.is_valid().then_some(rect)
 }
 
 /// Returns `true` when `cua-driver` signals truncation, partial traversal, or UIA degradation.
@@ -286,6 +511,7 @@ mod tests {
                 shortcut: None,
                 description: Some("Home ribbon tab".to_owned()),
                 depth: 0,
+                frame: None,
             },
             UiaRawElement {
                 id: "grp-draw".to_owned(),
@@ -297,6 +523,7 @@ mod tests {
                 shortcut: None,
                 description: None,
                 depth: 1,
+                frame: None,
             },
             UiaRawElement {
                 id: "opt-pline".to_owned(),
@@ -308,6 +535,7 @@ mod tests {
                 shortcut: Some("PLINE".to_owned()),
                 description: Some("Creates a 2D polyline".to_owned()),
                 depth: 2,
+                frame: None,
             },
             UiaRawElement {
                 id: "sub-arc".to_owned(),
@@ -319,6 +547,7 @@ mod tests {
                 shortcut: Some("A".to_owned()),
                 description: Some("Switch polyline mode to arc".to_owned()),
                 depth: 3,
+                frame: None,
             },
         ]
     }
@@ -379,5 +608,102 @@ mod tests {
         let reason = res.reason.expect("incomplete reason");
         assert!(reason.contains("degraded") && reason.contains("2000"));
         assert_eq!(res.nodes.len(), 1);
+    }
+
+    #[test]
+    fn cua_uia_tree_fetcher_parses_live_elements_and_escalates_on_degraded_or_truncated() {
+        use std::sync::Arc;
+
+        use crate::honey::cua_gateway::{CuaGateway, CuaRpcTransport};
+        use crate::honey::error::FixedClock;
+
+        struct ScriptedGatewayTransport {
+            budgets: Mutex<Vec<u32>>,
+        }
+        impl CuaRpcTransport for ScriptedGatewayTransport {
+            fn send_request(
+                &self,
+                method: &str,
+                params: serde_json::Value,
+            ) -> HoneyResult<serde_json::Value> {
+                assert_eq!(method, "tools/call");
+                assert_eq!(params["name"], "get_window_state");
+                let args = &params["arguments"];
+                assert_eq!(args["tree_format"], serde_json::json!("elements"));
+                let max_el = args["max_elements"].as_u64().expect("max_elements") as u32;
+                self.budgets.lock().expect("lock budgets").push(max_el);
+
+                if max_el == 250 {
+                    Ok(serde_json::json!({
+                        "structuredContent": {
+                            "elements_complete": false,
+                            "degraded": false,
+                            "truncated": true,
+                            "truncation_reason": "budget 250 exceeded",
+                            "elements": [
+                                {
+                                    "element_index": 1,
+                                    "element_token": "snap1:1",
+                                    "role": "TabItem",
+                                    "depth": 0,
+                                    "label": "Home",
+                                    "frame": { "x": 10.0, "y": 20.0, "w": 60.0, "h": 24.0 }
+                                }
+                            ]
+                        }
+                    }))
+                } else {
+                    Ok(serde_json::json!({
+                        "structuredContent": {
+                            "elements_complete": true,
+                            "degraded": false,
+                            "truncated": false,
+                            "elements": [
+                                {
+                                    "element_index": 1,
+                                    "element_token": "snap2:1",
+                                    "role": "TabItem",
+                                    "depth": 0,
+                                    "label": "Home",
+                                    "frame": { "x": 10.0, "y": 20.0, "w": 60.0, "h": 24.0 }
+                                },
+                                {
+                                    "element_index": 2,
+                                    "element_token": "snap2:2",
+                                    "parent_index": 1,
+                                    "role": "Button",
+                                    "depth": 2,
+                                    "label": "Polyline",
+                                    "automationId": "ID_Pline",
+                                    "frame": { "x": 30.0, "y": 50.0, "w": 48.0, "h": 36.0 }
+                                }
+                            ]
+                        }
+                    }))
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = Arc::new(ScriptedGatewayTransport {
+            budgets: Mutex::new(Vec::new()),
+        });
+        let gateway = CuaGateway::new(
+            transport.clone(),
+            dir.path().to_path_buf(),
+            Arc::new(FixedClock::new(100)),
+        );
+        let fetcher = CuaUiaTreeFetcher::new(&gateway, "sess-uia", 1234);
+        let res = crawl_window_capabilities(&fetcher, 0x4567).expect("crawl via CuaGateway");
+
+        assert_eq!(*transport.budgets.lock().expect("lock"), vec![250, 750]);
+        assert_eq!(res.status, CrawlStatus::Complete);
+        assert_eq!(res.nodes.len(), 2);
+        assert_eq!(res.nodes[0].id.as_deref(), Some("1"));
+        assert_eq!(res.nodes[0].name, "Home");
+        assert_eq!(res.nodes[1].id.as_deref(), Some("2"));
+        assert_eq!(res.nodes[1].parent_id.as_deref(), Some("1"));
+        assert_eq!(res.nodes[1].name, "Polyline");
+        assert_eq!(res.nodes[1].uia_automation_id.as_deref(), Some("ID_Pline"));
     }
 }

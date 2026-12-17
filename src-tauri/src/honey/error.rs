@@ -24,6 +24,8 @@ pub enum HoneyError {
     WindowMoved(String),
     #[error("cua-driver sidecar unavailable: {0}")]
     SidecarUnavailable(String),
+    #[error("cua tool failed: {0}")]
+    ToolFailed(String),
     #[error("cua-driver contract version mismatch: {0}")]
     ContractMismatch(String),
     #[error("adapter policy denied action: {0}")]
@@ -57,12 +59,6 @@ impl From<std::io::Error> for HoneyError {
 impl From<rusqlite::Error> for HoneyError {
     fn from(error: rusqlite::Error) -> Self {
         Self::Database(error.to_string())
-    }
-}
-
-impl From<anyhow::Error> for HoneyError {
-    fn from(error: anyhow::Error) -> Self {
-        Self::Internal(error.to_string())
     }
 }
 

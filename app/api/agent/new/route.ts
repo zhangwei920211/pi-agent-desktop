@@ -7,6 +7,9 @@ import { invalidateSessionListCache } from "@/lib/session-reader";
 import { startRpcSession } from "@/lib/rpc-manager";
 import { ensureChatWorkspace, isChatWorkspacePath } from "@/lib/chat-workspace";
 import { cwdMissingBody } from "@/lib/missing-cwd";
+import { tryHandleFixedQuery } from "@/lib/fixed-query-handler";
+import type { TaskRoute } from "@/lib/task-router";
+import type { TaskRole } from "@/lib/task-governance";
 
 const THINKING_LEVELS = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
@@ -26,7 +29,7 @@ export async function POST(req: Request) {
   let promptAccepted = false;
   try {
     const body = await req.json() as { cwd?: string; [key: string]: unknown };
-    const { cwd, ...command } = body;
+    const { cwd, honeyImpulse, ...command } = body;
     const chatWorkspace = typeof cwd === "string" && isChatWorkspacePath(cwd);
     commandType = typeof command.type === "string" ? command.type : undefined;
 
@@ -49,9 +52,45 @@ export async function POST(req: Request) {
     }
 
     // Use a one-time key so startRpcSession's lock doesn't conflict with real session ids
-    const { provider, modelId, toolNames: requestedToolNames, thinkingLevel, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; [key: string]: unknown };
+    const {
+      provider,
+      modelId,
+      toolNames: requestedToolNames,
+      thinkingLevel,
+      parentSessionId,
+      taskRoute,
+      taskRole,
+      workflowToolLimit,
+      ...promptCommand
+    } = command as {
+      provider?: string;
+      modelId?: string;
+      toolNames?: string[];
+      thinkingLevel?: unknown;
+      parentSessionId?: string;
+      taskRoute?: TaskRoute;
+      taskRole?: Exclude<TaskRole, "root">;
+      workflowToolLimit?: number;
+      [key: string]: unknown;
+    };
     if ((provider && !modelId) || (!provider && modelId)) {
       throw new Error("provider and modelId must be provided together");
+    }
+    if (promptCommand.type === "prompt") {
+      const fixed = await tryHandleFixedQuery(
+        typeof parentSessionId === "string" ? parentSessionId : undefined,
+        promptCommand.message,
+      );
+      if (fixed) {
+        return NextResponse.json({
+          success: true,
+          sessionId: typeof parentSessionId === "string" ? parentSessionId : null,
+          data: fixed,
+          usedLlm: false,
+          route: fixed.route,
+          model: null,
+        });
+      }
     }
     const explicitThinkingLevel = parseThinkingLevel(thinkingLevel);
     // A chat has no tool preset. Ignore a stale or hand-crafted client selection:
@@ -64,8 +103,13 @@ export async function POST(req: Request) {
     const tempKey = `__new__${randomUUID()}`;
     const { session, realSessionId } = await startRpcSession(tempKey, "", cwd, {
       ...(toolNames ? { toolNames } : {}),
+      ...(honeyImpulse === true && !chatWorkspace ? { honeyImpulse: true } : {}),
       ...(provider && modelId ? { initialModel: { provider, modelId } } : {}),
       ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
+      ...(typeof parentSessionId === "string" && parentSessionId ? { parentSessionId } : {}),
+      ...(typeof taskRoute === "string" ? { taskRoute } : {}),
+      ...(typeof taskRole === "string" ? { taskRole } : {}),
+      ...(typeof workflowToolLimit === "number" && Number.isFinite(workflowToolLimit) ? { workflowToolLimit } : {}),
     });
 
     // Keep the files-route allowed-roots cache (see app/api/files/[...path]/route.ts)

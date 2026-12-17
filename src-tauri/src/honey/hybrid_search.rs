@@ -79,10 +79,7 @@ pub fn reciprocal_rank_fusion<T: Eq + Hash + Clone>(
         .map(|(item, (score, first_pos))| (item, score, first_pos))
         .collect();
 
-    combined.sort_by(|a, b| {
-        b.1.total_cmp(&a.1)
-            .then_with(|| a.2.cmp(&b.2))
-    });
+    combined.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
 
     combined
         .into_iter()
@@ -210,25 +207,26 @@ pub async fn ingest_local_docs(
     }
 
     let paths_owned = file_paths.to_vec();
-    let parsed_groups: Vec<(String, Vec<ParsedDocChunk>)> = tokio::task::spawn_blocking(move || {
-        let mut out = Vec::with_capacity(paths_owned.len());
-        for raw_path in paths_owned {
-            let trimmed = raw_path.trim();
-            if trimmed.is_empty() {
-                continue;
+    let parsed_groups: Vec<(String, Vec<ParsedDocChunk>)> =
+        tokio::task::spawn_blocking(move || {
+            let mut out = Vec::with_capacity(paths_owned.len());
+            for raw_path in paths_owned {
+                let trimmed = raw_path.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let path = Path::new(trimmed);
+                let chunks = parse_document_file(path)?;
+                let label = chunks
+                    .first()
+                    .map(|c| c.source_file.clone())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                out.push((label, chunks));
             }
-            let path = Path::new(trimmed);
-            let chunks = parse_document_file(path)?;
-            let label = chunks
-                .first()
-                .map(|c| c.source_file.clone())
-                .unwrap_or_else(|| path.to_string_lossy().into_owned());
-            out.push((label, chunks));
-        }
-        Ok::<Vec<(String, Vec<ParsedDocChunk>)>, HoneyError>(out)
-    })
-    .await
-    .map_err(|err| HoneyError::Internal(format!("doc parse worker failed: {err}")))??;
+            Ok::<Vec<(String, Vec<ParsedDocChunk>)>, HoneyError>(out)
+        })
+        .await
+        .map_err(|err| HoneyError::Internal(format!("doc parse worker failed: {err}")))??;
 
     ingest_parsed_chunk_groups(db, embedder, &software_id_trimmed, parsed_groups).await
 }
@@ -295,9 +293,8 @@ pub(crate) async fn ingest_parsed_chunk_groups(
         query_software_by_id(tx, &sid_tx)?;
 
         for source_file in &replaced_sources {
-            let mut old_stmt = tx.prepare(
-                "SELECT id FROM doc_chunks WHERE software_id = ?1 AND source_file = ?2",
-            )?;
+            let mut old_stmt = tx
+                .prepare("SELECT id FROM doc_chunks WHERE software_id = ?1 AND source_file = ?2")?;
             let old_ids: Vec<String> = old_stmt
                 .query_map(rusqlite::params![sid_tx, source_file], |row| row.get(0))?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -318,8 +315,9 @@ pub(crate) async fn ingest_parsed_chunk_groups(
             let blob = f32_slice_to_le_bytes(&vec);
             tx.execute(
                 "INSERT INTO doc_chunks
-                 (id, software_id, source_file, section_path, chunk_index, content, content_hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (id, software_id, source_file, section_path, chunk_index, content, content_hash,
+                  doc_category, source_tier, adoption_status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'manual', 'unknown', 'pending')",
                 rusqlite::params![
                     chunk_id,
                     sid_tx,
@@ -427,10 +425,10 @@ pub async fn search_doc_chunks(
              WHERE software_id = ?1 AND embedding MATCH ?2 AND k = ?3
              ORDER BY distance ASC",
         )?;
-        let vec_rows = vec_stmt.query_map(
-            rusqlite::params![sid, query_blob, candidate_limit],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)),
-        )?;
+        let vec_rows = vec_stmt
+            .query_map(rusqlite::params![sid, query_blob, candidate_limit], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+            })?;
 
         let mut vec_ids = Vec::new();
         let mut vec_rank_map: HashMap<String, u32> = HashMap::new();
@@ -452,18 +450,14 @@ pub async fn search_doc_chunks(
         let fused = reciprocal_rank_fusion(&[fts_ids, vec_ids], DEFAULT_RRF_K);
         let mut hits = Vec::new();
         for (chunk_id, rrf_score) in fused.into_iter().take(limit) {
-            let (source_file, section_path, chunk_index, content): (
-                String,
-                String,
-                i32,
-                String,
-            ) = conn.query_row(
-                "SELECT source_file, section_path, chunk_index, content
+            let (source_file, section_path, chunk_index, content): (String, String, i32, String) =
+                conn.query_row(
+                    "SELECT source_file, section_path, chunk_index, content
                  FROM doc_chunks
                  WHERE id = ?1 AND software_id = ?2",
-                rusqlite::params![chunk_id, sid],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )?;
+                    rusqlite::params![chunk_id, sid],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?;
             hits.push(DocSearchHit {
                 fts_rank: fts_rank_map.get(&chunk_id).copied(),
                 vec_rank: vec_rank_map.get(&chunk_id).copied(),
@@ -503,8 +497,16 @@ mod tests {
 
     #[test]
     fn rrf_merges_ranked_lists_and_boosts_items_present_in_both_sources() {
-        let lexical = vec!["chunk-a".to_owned(), "chunk-b".to_owned(), "chunk-c".to_owned()];
-        let semantic = vec!["chunk-b".to_owned(), "chunk-d".to_owned(), "chunk-a".to_owned()];
+        let lexical = vec![
+            "chunk-a".to_owned(),
+            "chunk-b".to_owned(),
+            "chunk-c".to_owned(),
+        ];
+        let semantic = vec![
+            "chunk-b".to_owned(),
+            "chunk-d".to_owned(),
+            "chunk-a".to_owned(),
+        ];
         let fused = reciprocal_rank_fusion(&[lexical, semantic], DEFAULT_RRF_K);
 
         assert_eq!(fused[0].0, "chunk-b");
@@ -581,10 +583,9 @@ mod tests {
         assert!(stats_2024.chunks_indexed >= 1);
 
         // 1. Exact keyword hit (`PLINE`) on AutoCAD 2020.
-        let exact_hits =
-            search_doc_chunks(&db, Arc::clone(&embedder), &acad2020.id, "PLINE", 5)
-                .await
-                .expect("exact search");
+        let exact_hits = search_doc_chunks(&db, Arc::clone(&embedder), &acad2020.id, "PLINE", 5)
+            .await
+            .expect("exact search");
         assert!(
             !exact_hits.is_empty() && exact_hits[0].content.contains("PLINE"),
             "expected PLINE first: {exact_hits:?}"
@@ -622,10 +623,9 @@ mod tests {
         );
 
         // 4. Multi-version isolation: searching PLINE inside AutoCAD 2024 never leaks 2020 docs.
-        let cross_version =
-            search_doc_chunks(&db, Arc::clone(&embedder), &acad2024.id, "PLINE", 5)
-                .await
-                .expect("cross-version search");
+        let cross_version = search_doc_chunks(&db, Arc::clone(&embedder), &acad2024.id, "PLINE", 5)
+            .await
+            .expect("cross-version search");
         assert!(
             cross_version.is_empty(),
             "AutoCAD 2024 must stay isolated from 2020 chunks: {cross_version:?}"

@@ -45,7 +45,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -84,6 +84,10 @@ jobs:
       # and then exercises the Windows-only half of prepare-desktop.mjs — the
       # node.exe copy and the npm lookup — which a plain build never touches.
       # Still no Tauri, no signing, no release.
+      - name: Prepare uv for offline Windows engine bundle
+        if: runner.os == 'Windows'
+        run: 'python -m pip install --only-binary=:all: uv==0.13.7'
+
       - name: Stage the desktop server with a stray-scan tracer attached
         shell: bash
         continue-on-error: true

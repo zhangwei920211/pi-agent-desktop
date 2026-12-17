@@ -48,6 +48,8 @@ pub(crate) fn traffic_light_y() -> f64 {
     if let Some(y) = Y.get() {
         return *y;
     }
+    // SAFETY: `measure_traffic_light_y` returns `None` off the main thread via `MainThreadMarker::new()?`
+    // and only sends standard AppKit selectors to a freshly allocated `NSWindow`.
     match unsafe { measure_traffic_light_y() } {
         Some(y) => *Y.get_or_init(|| y),
         // Off the main thread or AppKit had no buttons: the centre itself is
@@ -57,6 +59,7 @@ pub(crate) fn traffic_light_y() -> f64 {
     }
 }
 
+// SAFETY: Caller must be on the AppKit main thread (enforced by `MainThreadMarker::new()?`).
 #[cfg(target_os = "macos")]
 unsafe fn measure_traffic_light_y() -> Option<f64> {
     use objc2::{
@@ -130,6 +133,7 @@ pub fn refresh_traffic_lights(window: &WebviewWindow) {
         return;
     };
     let ns_window = ns_window as usize;
+    // SAFETY: Dispatched on the main thread while `window` owns the underlying `NSWindow` pointer.
     let _ =
         window.run_on_main_thread(move || unsafe { layout_and_inset_traffic_lights(ns_window) });
 }
@@ -141,6 +145,7 @@ pub fn set_title_keeping_traffic_lights(window: &WebviewWindow, title: String) {
         return;
     };
     let ns_window = ns_window as usize;
+    // SAFETY: Dispatched on the main thread with a non-null check on `ns_window`; `NSString` is alive for `setTitle:`.
     let _ = window.run_on_main_thread(move || unsafe {
         use objc2::{msg_send, runtime::AnyObject};
         let window = ns_window as *mut AnyObject;
@@ -155,6 +160,7 @@ pub fn set_title_keeping_traffic_lights(window: &WebviewWindow, title: String) {
 
 /// Runs AppKit's pending layout first, so its reset happens before the move
 /// instead of after it.
+// SAFETY: Must run on the main thread with a valid `NSWindow` pointer (or 0/null).
 #[cfg(target_os = "macos")]
 unsafe fn layout_and_inset_traffic_lights(ns_window: usize) {
     let window = ns_window as *mut objc2::runtime::AnyObject;
@@ -166,6 +172,7 @@ unsafe fn layout_and_inset_traffic_lights(ns_window: usize) {
 }
 
 /// Same steps as tao's `inset_traffic_lights` (platform_impl/macos/view.rs).
+// SAFETY: Must run on the main thread with a valid `NSWindow` pointer; all returned views are null-checked.
 #[cfg(target_os = "macos")]
 unsafe fn inset_traffic_lights(ns_window: usize) {
     use objc2::{msg_send, runtime::AnyObject};
@@ -248,6 +255,7 @@ fn set_window_alpha(window: &WebviewWindow, alpha: f64) {
         return;
     };
     let ns_window = ns_window as usize;
+    // SAFETY: Dispatched on the main thread with a null check before sending `setAlphaValue:`.
     let _ = window.run_on_main_thread(move || unsafe {
         use objc2::{msg_send, runtime::AnyObject};
         let window = ns_window as *mut AnyObject;

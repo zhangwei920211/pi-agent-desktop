@@ -83,11 +83,14 @@ import { resolveShellTools } from "./powershell-settings";
 import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
 import { createArtifactGuideExtension } from "./artifact-guide-extension";
+import { attachTaskPolicy, taskTrace, TRACE_ENTRY, unregisterTaskSession, type AttachTaskPolicyOptions, type Route as TaskPolicyRoute, type TaskRole, type TraceSnapshot } from "./task-governance";
+import { createHoneyPiExtension } from "./honey-pi-extension";
+import { clearSessionToolCalls, enqueueToolCall } from "./honey-tool-bridge-server";
 import { createPiWebBuiltinExtensions, createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
 import type { McpHost } from "./mcp-host";
 import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
-import { createReadOnlyMcpPolicyExtension, createSubagentMcpPolicyExtension } from "./mcp-read-only-policy";
+import { createReadOnlyMcpPolicyExtension, createSubagentMcpPolicyExtension, isHoneyMutation, isReadOnlySelection } from "./mcp-read-only-policy";
 import { createSubagentSkillsBinding } from "./subagent-skills";
 import { subagentPromptLoaderOptions } from "./subagent-prompt";
 import { isNestedToolExecutionEvent } from "./agent-event-wire";
@@ -278,6 +281,8 @@ type AgentSessionWrapperOptions = {
   afterSessionStart?: () => Promise<void>;
   /** The deferred model (#1240) and level afterSessionStart switches to; see pendingStartupModel(). */
   deferredStartupModel?: StartupModelTarget;
+  /** Optional task lineage / routing overrides propagated to attachTaskPolicy. */
+  taskPolicy?: AttachTaskPolicyOptions;
 };
 
 type StartupModelTarget = { provider: string; id: string; thinkingLevel?: string };
@@ -377,12 +382,21 @@ const COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT = new Set([
 ]);
 
 export interface RpcSessionStartOptions {
+  honeyImpulse?: boolean;
   toolNames?: string[];
   initialModel?: { provider: string; modelId: string };
   allowInitialModelFallback?: boolean;
   thinkingLevel?: ThinkingLevel;
   /** Header `parentSession` of a brand-new session (ignored when opening a file). */
   parentSession?: string;
+  /** Shared root task parent session ID for lineage and budget sharing. */
+  parentSessionId?: string;
+  /** Explicit route override (`fixed_api`, `direct_answer`, `workflow`, `bounded_agent`, `clarify`). */
+  taskRoute?: TaskPolicyRoute;
+  /** Role recorded on the parent task lineage when linked via `parentSessionId`. */
+  taskRole?: Exclude<TaskRole, "root">;
+  /** Workflow-defined tool budget limit when `taskRoute === "workflow"`. */
+  workflowToolLimit?: number;
   /**
    * A subagent child's parent's model runtime, which the child runs on as at spawn. Without it,
    * a child whose parent is open takes the parent's from the registry.
@@ -414,6 +428,10 @@ const EXTENSION_MODE = "tui" as const;
 // Tools that belong to the session, not to a branch of it: the ones that reach other tools,
 // and pi-web's subagent tools, which the built-in subagent setting switches on for the whole
 // session. Navigation keeps them although the target branch was recorded without them.
+const IMPULSE_TOOLS = new Set([
+  "honey_query_capabilities", "honey_search_doc_chunks", "honey_inspect_region_uia", "honey_execute_guarded_action",
+]);
+
 const SESSION_TOOL_NAMES = new Set<string>(["codemode", "tool_search", ...SUBAGENT_CONTROL_TOOL_NAMES]);
 
 /**
@@ -441,7 +459,9 @@ export function resolveActiveToolNames(
     requested.filter((name) => codingToolNames.has(name)),
     session.settingsManager.getDefaultTools(),
   );
+  const readOnly = isReadOnlySelection(requested);
   const carriedToolNames = carry.filter((name) => {
+    if (readOnly && isHoneyMutation(name)) return false;
     if (codingToolNames.has(name)) return selectedToolNames.includes(name);
     const tool = registered.get(name);
     return tool !== undefined && tool.exposure !== "hidden";
@@ -511,6 +531,7 @@ export class AgentSessionWrapper {
   private readonly chatOnlyExtensionModel?: { provider: string; id: string };
   private readonly sideChat: boolean;
   private readonly afterSessionStart?: () => Promise<void>;
+  private readonly taskPolicyOptions?: AttachTaskPolicyOptions;
   private deferredStartupModel: StartupModelTarget | null;
   // What the session was built on, so a model or level picked before the deferred switch stands.
   private readonly builtOnModel: string | undefined;
@@ -585,6 +606,7 @@ export class AgentSessionWrapper {
     this.chatOnlyExtensionModel = options.chatOnlyExtensionModel;
     this.sideChat = options.sideChat === true;
     this.afterSessionStart = options.afterSessionStart;
+    this.taskPolicyOptions = options.taskPolicy;
     this.deferredStartupModel = options.deferredStartupModel ?? null;
     this.builtOnModel = inner.model && `${inner.model.provider}/${inner.model.id}`;
     this.builtOnThinkingLevel = inner.agent?.state?.thinkingLevel;
@@ -785,8 +807,10 @@ export class AgentSessionWrapper {
    */
   getDebugSnapshot(): DebugWrapperSnapshot {
     const inner = this.inner;
+    const activeTrace = taskTrace(inner);
     return {
       sessionId: this.sessionId,
+      ...(activeTrace ? { taskTrace: activeTrace.snapshot() } : {}),
       state: this.isAlive() ? "alive" : "closing",
       stale: false,
       subagent: this.suppressCompletionNotifications,
@@ -841,7 +865,35 @@ export class AgentSessionWrapper {
 
   start(): void {
     this.startedAt = Date.now();
+    let initialTrace: Partial<TraceSnapshot> | null = null;
+    try {
+      const entries = this.inner.sessionManager.getEntries() as Array<{ type?: string; customType?: string; data?: unknown }>;
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        if (entries[i]?.type === "custom" && entries[i]?.customType === TRACE_ENTRY && entries[i]?.data) {
+          initialTrace = entries[i].data as Partial<TraceSnapshot>;
+          break;
+        }
+      }
+    } catch {
+      initialTrace = null;
+    }
+    const recordTask = attachTaskPolicy(this.inner, this.chatOnly, {
+      ...this.taskPolicyOptions,
+      initialTrace,
+      confirmR3: (summary) => this.createExtensionUiContext().confirm("Confirm high-risk action", summary),
+    });
     this.unsubscribe = this.inner.subscribe((event: AgentEvent) => {
+      recordTask(event);
+      if (event.type === "agent_settled") {
+        const trace = taskTrace(this.inner);
+        if (trace?.attempts.length && this.inner.sessionFile) {
+          try {
+            this.inner.sessionManager.appendCustomEntry(TRACE_ENTRY, trace.snapshot());
+          } catch {
+            console.warn("[pi-web] Failed to persist task trace");
+          }
+        }
+      }
       this.lastEventType = typeof event.type === "string" ? event.type : null;
       this.lastEventAt = Date.now();
       if (event.type === "agent_start") {
@@ -2119,9 +2171,11 @@ export class AgentSessionWrapper {
       }
 
       case "get_session_stats": {
+        const activeTrace = taskTrace(this.inner);
         return {
           ...this.inner.getSessionStats(),
           sessionName: this.inner.sessionManager.getSessionName(),
+          taskTrace: activeTrace ? activeTrace.snapshot() : undefined,
           costBreakdown: getUsageCostBreakdown(this.inner.sessionManager.getEntries() as unknown as SessionEntry[]),
           cacheWarming: this.getCacheWarming(),
         };
@@ -2356,6 +2410,7 @@ export class AgentSessionWrapper {
     if (!this._alive) return;
     this._alive = false;
     this.composerQueue.dispose();
+    if (this.sessionId) clearSessionToolCalls(this.sessionId);
     this.closingAt ??= Date.now();
     this.disposeMcpHost();
     // Tell attached SSE listeners to drop this instance so the browser
@@ -2365,6 +2420,7 @@ export class AgentSessionWrapper {
     this.idleDeadlineAt = null;
     if (this.inner.isBashRunning) this.inner.abortBash();
     this.unsubscribe?.();
+    unregisterTaskSession(this.inner);
     this.cancelExtensionUi();
     this.pendingUiResponses.clear();
     this.pendingUiRequests.clear();
@@ -4211,6 +4267,17 @@ export async function startRpcSession(
               llamaCppExtension,
               ...(builtins?.extensions ?? []),
               createReadOnlyMcpPolicyExtension(),
+              ...(options.honeyImpulse ? [{
+                name: "honey-impulse-scope",
+                hidden: true,
+                factory: (pi: import("@earendil-works/pi-coding-agent").ExtensionAPI) => {
+                  pi.on("tool_call", (event) => {
+                    if (!IMPULSE_TOOLS.has(event.toolName)) {
+                      return { block: true, reason: "Outside Honey impulse scope." };
+                    }
+                  });
+                },
+              }] : []),
               createArtifactGuideExtension(),
               createProjectCommandBashExtension({
                 cwd: sessionCwd,
@@ -4222,6 +4289,15 @@ export async function startRpcSession(
                 () => listSubagentProfiles(sessionCwd),
                 isBuiltInSubagentsEnabled,
               ),
+              createHoneyPiExtension({
+                sessionId: sessionManager.getSessionId(),
+                dispatchToolCall: ({ sessionId: callSessionId, toolName, args, signal }) => {
+                  if (!getProjectTrustStatus(sessionCwd, agentDir).trusted) {
+                    return Promise.reject(new Error("[AdapterDenied] Honey requires a trusted project."));
+                  }
+                  return enqueueToolCall(callSessionId, toolName, args, signal);
+                },
+              }),
             ],
             extensionsOverride: (base) => preferUserPowerShellExtension(
               preferUserBashExtension(preferPiWebSubagentExtension(base)),
@@ -4358,7 +4434,9 @@ export async function startRpcSession(
           : selectedToolNames ?? initialToolNames,
         initialToolNames,
       );
-      inner.setActiveToolsByName(chatRestricted ? restrictToChatTools(inner, activeToolNames, chatFolder) : activeToolNames);
+      inner.setActiveToolsByName(chatRestricted
+        ? restrictToChatTools(inner, activeToolNames, chatFolder)
+        : options.honeyImpulse ? activeToolNames.filter(name => IMPULSE_TOOLS.has(name)) : activeToolNames);
     }
 
     skillsBinding?.setActiveToolsGetter(() => inner.getActiveToolNames());
@@ -4441,6 +4519,16 @@ export async function startRpcSession(
         ? {
           afterSessionStart: switchToDeferredModel,
           deferredStartupModel: { provider: deferredModel.provider, id: deferredModel.id, thinkingLevel: deferredThinkingLevel },
+        }
+        : {}),
+      ...(options.parentSessionId || options.taskRoute || options.taskRole || options.workflowToolLimit !== undefined
+        ? {
+          taskPolicy: {
+            ...(options.parentSessionId ? { parentSessionId: options.parentSessionId } : {}),
+            ...(options.taskRoute ? { route: options.taskRoute } : {}),
+            ...(options.taskRole ? { role: options.taskRole } : {}),
+            ...(options.workflowToolLimit !== undefined ? { workflowToolLimit: options.workflowToolLimit } : {}),
+          },
         }
         : {}),
     });

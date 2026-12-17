@@ -312,6 +312,7 @@
     "lib/app-updates.test.mjs",
     "lib/desktop-updater.ts",
     "lib/desktop-window.ts",
+    "lib/desktop-native.ts",
     "docs/ownership-boundaries.md",
     "docs/native-theme.md",
     "docs/native-theme.zh-CN.md",
@@ -319,17 +320,23 @@
     "components/AppCombobox.tsx",
     "components/ProjectViewMenu.tsx",
     "hooks/useMenuNavigation.ts",
+    "scripts/stage-honey-engines.mjs",
+    "scripts/windows-mcp-requirements.txt",
     "app/region-picker/",
     "components/honey/",
     "lib/honey-bindings.ts",
     "lib/honey-agent-bridge.ts",
-    "lib/honey-agent-bridge.test.mjs"
+    "lib/honey-agent-bridge.test.mjs",
+    "lib/honey-pi-extension.ts",
+    "lib/honey-tool-bridge-server.ts",
+    "app/api/honey/"
   ],
   "dispositions": {
     "accepted": "Reviewed and kept. The drift is either the fork's own interaction design or a generic improvement with no desktop coupling, so it cannot be extracted into components/desktop/. Removing it would mean deleting a feature. These files stay permanent review points; that is the running cost of a UI fork, not a backlog item. Do not reopen without new information.",
     "reduce": "Drift that can be removed without losing anything — desktop-only code that belongs in components/desktop/, or fork additions sitting in an upstream file that can move to a fork-owned one. Act on these."
   },
   "decisionLog": [
+    "2026-12-13 — Honey P0–P2 spec alignment: registered fork-owned Pi extension, tool-bridge server, HTTP API route, and desktop-native helper (lib/honey-pi-extension.ts, lib/honey-tool-bridge-server.ts, app/api/honey/, lib/desktop-native.ts); lib/rpc-manager.ts retains high-risk upstream drift classification while exposing Honey tool-bridge wiring.",
     "2026-12-09 — Honey M1–M3 integration: registered fork-owned Honey modules (app/region-picker/, components/honey/, lib/honey-bindings.ts, lib/honey-agent-bridge.ts, lib/honey-agent-bridge.test.mjs); appended .honey-* styles strictly to app/native-theme.css with zero edits to app/globals.css or app/settings.css; added lazy <HoneyWorkspace /> mount and header toggle inside components/AppShell.tsx.",
     "2026-12-09 — Honey M0 foundation: src-tauri/src/lib.rs, scripts/desktop-dev.mjs, and desktop/server-launcher.cjs enforce Route 1 PI_CODING_AGENT_DIR isolation (%APPDATA%\\Honey\\pi-agent, fail-closed rejection of ~/.pi); lib/branding.ts, shell/window.rs, and Tauri manifests align identity to Honey (com.honey.desktop) with upstream updater endpoints cleared; scripts/prepare-desktop.mjs enforces Node 24 LTS (NODE_MODULE_VERSION = 137) node-pty prebuild ABI compatibility.",
     "2026-11-03 — End-to-end encrypted relay (docs/remote-relay.md): PwaRegistration, push/subscribe and open-in-explorer gain small fork edits; lib/web-push.ts binds relay subscriptions. Markers in components/fork-extractions.test.mjs pin the relay wiring in proxy.ts, instrumentation-node.ts, desktop-api-auth.ts and SettingsPanel.tsx.",

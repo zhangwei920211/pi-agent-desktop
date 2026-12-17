@@ -22,16 +22,20 @@ pub trait Embedder: Send + Sync {
 }
 
 /// Production local embedder backed by `fastembed-rs` (`AllMiniLML6V2`, 384-d) with lazy initialization.
+///
+/// Initialization is guarded separately from inference so callers waiting on ONNX model loading do not
+/// share a coarse `Option` lock; `TextEmbedding::embed(&mut self, ...)` requires exclusive mutable access
+/// in `fastembed 7.8`, so the inference guard is released immediately after `embed` before L2 normalization.
 pub struct FastEmbedder {
     models_dir: PathBuf,
-    model: Mutex<Option<TextEmbedding>>,
+    init_lock: Mutex<Option<Arc<Mutex<TextEmbedding>>>>,
 }
 
 impl FastEmbedder {
     pub fn new(models_dir: PathBuf) -> Self {
         Self {
             models_dir,
-            model: Mutex::new(None),
+            init_lock: Mutex::new(None),
         }
     }
 
@@ -39,27 +43,27 @@ impl FastEmbedder {
         Arc::new(Self::new(honey_dir.join("models")))
     }
 
-    fn ensure_model_locked<'a>(
-        &self,
-        guard: &'a mut Option<TextEmbedding>,
-    ) -> HoneyResult<&'a mut TextEmbedding> {
-        if guard.is_none() {
-            std::fs::create_dir_all(&self.models_dir)?;
-            let options = TextInitOptions::new(EmbeddingModel::AllMiniLML6V2)
-                .with_cache_dir(self.models_dir.clone())
-                .with_show_download_progress(false);
-            let initialized = TextEmbedding::try_new(options).map_err(|err| {
-                HoneyError::Internal(format!(
-                    "failed to initialize fastembed AllMiniLML6V2 in {}: {err}",
-                    self.models_dir.display()
-                ))
-            })?;
-            *guard = Some(initialized);
+    fn get_or_init_model(&self) -> HoneyResult<Arc<Mutex<TextEmbedding>>> {
+        let mut guard = self
+            .init_lock
+            .lock()
+            .map_err(|err| HoneyError::Internal(format!("embedder init mutex poisoned: {err}")))?;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(Arc::clone(existing));
         }
-
-        guard
-            .as_mut()
-            .ok_or_else(|| HoneyError::Internal("fastembed model state missing".to_owned()))
+        std::fs::create_dir_all(&self.models_dir)?;
+        let options = TextInitOptions::new(EmbeddingModel::AllMiniLML6V2)
+            .with_cache_dir(self.models_dir.clone())
+            .with_show_download_progress(false);
+        let initialized = TextEmbedding::try_new(options).map_err(|err| {
+            HoneyError::Internal(format!(
+                "failed to initialize fastembed AllMiniLML6V2 in {}: {err}",
+                self.models_dir.display()
+            ))
+        })?;
+        let model = Arc::new(Mutex::new(initialized));
+        *guard = Some(Arc::clone(&model));
+        Ok(model)
     }
 }
 
@@ -69,14 +73,15 @@ impl Embedder for FastEmbedder {
             return Ok(Vec::new());
         }
 
-        let mut guard = self
-            .model
-            .lock()
-            .map_err(|err| HoneyError::Internal(format!("embedder mutex poisoned: {err}")))?;
-        let model = self.ensure_model_locked(&mut guard)?;
-        let embeddings = model
-            .embed(texts, None)
-            .map_err(|err| HoneyError::Internal(format!("fastembed inference failed: {err}")))?;
+        let model_lock = self.get_or_init_model()?;
+        let embeddings = {
+            let mut model = model_lock.lock().map_err(|err| {
+                HoneyError::Internal(format!("embedder inference mutex poisoned: {err}"))
+            })?;
+            model
+                .embed(texts, None)
+                .map_err(|err| HoneyError::Internal(format!("fastembed inference failed: {err}")))?
+        };
 
         let mut normalized = Vec::with_capacity(embeddings.len());
         for vec in embeddings {

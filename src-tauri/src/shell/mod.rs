@@ -137,6 +137,10 @@ pub fn app_ready(app: AppHandle, reason: Option<String>) -> Result<(), String> {
     let reason = reason.unwrap_or_default();
     let reason: String = reason.chars().take(80).collect();
     let label = format!("ui ready ({reason})");
+    desktop_log(
+        &app,
+        &format!("frontend ready after {}ms", since_process_start_ms()),
+    );
     let on_main = app.clone();
     app.run_on_main_thread(move || reveal_main_window(&on_main, &label))
         .map_err(|error| error.to_string())

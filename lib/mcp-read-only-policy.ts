@@ -12,6 +12,14 @@ import type { SessionEntry } from "./types";
 // a tool by mistake, it does not defend against a malicious server.
 
 const WRITE_CAPABLE_TOOLS = new Set(["bash", "powershell", "edit", "write"]);
+const HONEY_MUTATIONS = new Set([
+  "honey_dispatch_capability_script", "honey_execute_guarded_action", "honey_fetch_web_doc_via_adapter",
+]);
+
+export function isHoneyMutation(name: string): boolean {
+  return HONEY_MUTATIONS.has(name);
+}
+
 const MCP_TOOL_PREFIX = "mcp__";
 
 export const READ_ONLY_MCP_POLICY_EXTENSION_NAME = "pi-web-read-only-mcp";
@@ -27,7 +35,7 @@ export function isReadOnlySelection(tools: readonly string[] | undefined): boole
 
 /** A coding tool that can write files or run commands. */
 export function isWriteCapableTool(name: string): boolean {
-  return WRITE_CAPABLE_TOOLS.has(name);
+  return WRITE_CAPABLE_TOOLS.has(name) || isHoneyMutation(name);
 }
 
 /** A tool the MCP extension registered, or one named like an MCP tool by another MCP extension. */
@@ -68,6 +76,13 @@ export function createSubagentMcpPolicyExtension(
       // Nested calls (a codemode script's) pass through tool_call as well.
       pi.on("tool_call", (event) => {
         const tool = pi.getAllTools().find((candidate) => candidate.name === event.toolName);
+        if (isHoneyMutation(event.toolName)) {
+          const allowed = scope().tools;
+          if (!allowed.includes(event.toolName) || !allowed.some((name) => WRITE_CAPABLE_TOOLS.has(name))) {
+            return { block: true, reason: "Honey mutation outside subagent scope." };
+          }
+          return undefined;
+        }
         if (!tool || !isMcpTool(tool)) return undefined;
         const { tools, allExtensionTools } = scope();
         if (!allExtensionTools && tool.sourceInfo?.path !== MCP_EXTENSION_PATH && !tools.includes(tool.name)) {
@@ -89,9 +104,13 @@ export function createReadOnlyMcpPolicyExtension(): InlineExtension {
       // Nested calls (a codemode script's) pass through tool_call as well, with parentToolCallId set.
       pi.on("tool_call", (event, ctx) => {
         const tool = pi.getAllTools().find((candidate) => candidate.name === event.toolName);
-        if (!tool || !isMcpTool(tool) || tool.annotations?.readOnlyHint === true) return undefined;
+        const honeyWrite = isHoneyMutation(event.toolName);
+        if (!honeyWrite && (!tool || !isMcpTool(tool) || tool.annotations?.readOnlyHint === true)) return undefined;
         // Read last: most calls are not MCP calls, and the selection scan walks the session.
         const selection = readSessionToolSelection(ctx.sessionManager.getEntries() as unknown as SessionEntry[]);
+        if (honeyWrite && (selection?.length === 0 || isReadOnlySelection(selection))) {
+          return { block: true, reason: "Honey mutations require a write-enabled tool selection." };
+        }
         if (!isReadOnlySelection(selection)) return undefined;
         return { block: true, reason: readOnlyMcpBlockReason(event.toolName) };
       });

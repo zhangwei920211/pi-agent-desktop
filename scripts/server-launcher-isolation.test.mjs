@@ -89,7 +89,9 @@ test("buildIsolatedDevEnv strips inherited Pi/Node env vars and injects isolated
   const tempAppData = await mkdtemp(join(os.tmpdir(), "honey-dev-appdata-"));
   t.after(() => rm(tempAppData, { recursive: true, force: true }));
 
-  const { buildIsolatedDevEnv } = await import("../scripts/desktop-dev.mjs");
+  const { buildIsolatedDevEnv, resolveHoneyDataRoot, resolveHoneyDevAgentDir } = await import(
+    "../scripts/desktop-dev.mjs"
+  );
   const token = "a".repeat(64);
   const hostileBaseEnv = {
     PATH: process.env.PATH,
@@ -105,10 +107,56 @@ test("buildIsolatedDevEnv strips inherited Pi/Node env vars and injects isolated
     homeDir: "C:\\Users\\honey-tester",
   });
 
+  const expectedDataRoot = path.win32.join(tempAppData, "Honey");
+  assert.equal(
+    resolveHoneyDataRoot(hostileBaseEnv, "win32", "C:\\Users\\honey-tester"),
+    expectedDataRoot,
+  );
+  assert.equal(
+    resolveHoneyDevAgentDir(hostileBaseEnv, "win32", "C:\\Users\\honey-tester"),
+    path.win32.join(expectedDataRoot, "pi-agent"),
+  );
   assert.equal(env.PI_PACKAGE_DIR, undefined);
   assert.equal(env.NODE_OPTIONS, undefined);
+  assert.equal(env.HONEY_APP_DATA_DIR, expectedDataRoot);
   assert.equal(env.PI_CODING_AGENT_DIR, path.win32.join(tempAppData, "Honey", "pi-agent"));
   assert.equal(env.PI_CODING_AGENT_SESSION_DIR, path.win32.join(env.PI_CODING_AGENT_DIR, "sessions"));
   assert.equal(env.HONEY_REQUIRE_ISOLATED_AGENT_DIR, "1");
   assert.equal(env.PI_DESKTOP_API_TOKEN, token);
+});
+
+test("resolveHoneyDataRoot and resolveHoneyDevAgentDir align Windows and POSIX roots with optional override", async () => {
+  const { buildIsolatedDevEnv, resolveHoneyDataRoot, resolveHoneyDevAgentDir } = await import(
+    "../scripts/desktop-dev.mjs"
+  );
+
+  assert.equal(
+    resolveHoneyDataRoot({}, "win32", "C:\\Users\\alice"),
+    "C:\\Users\\alice\\AppData\\Roaming\\Honey",
+  );
+  assert.equal(
+    resolveHoneyDevAgentDir({}, "win32", "C:\\Users\\alice"),
+    "C:\\Users\\alice\\AppData\\Roaming\\Honey\\pi-agent",
+  );
+  assert.equal(
+    resolveHoneyDataRoot({}, "linux", "/home/alice"),
+    "/home/alice/.local/share/honey",
+  );
+  assert.equal(
+    resolveHoneyDevAgentDir({}, "linux", "/home/alice"),
+    "/home/alice/.local/share/honey/pi-agent",
+  );
+
+  const overrideEnv = { HONEY_APP_DATA_DIR: "/custom/honey-root" };
+  assert.equal(resolveHoneyDataRoot(overrideEnv, "linux", "/home/alice"), "/custom/honey-root");
+  assert.equal(
+    resolveHoneyDevAgentDir(overrideEnv, "linux", "/home/alice"),
+    "/custom/honey-root/pi-agent",
+  );
+  const isolatedPosix = buildIsolatedDevEnv(overrideEnv, "b".repeat(64), {
+    platform: "linux",
+    homeDir: "/home/alice",
+  });
+  assert.equal(isolatedPosix.HONEY_APP_DATA_DIR, "/custom/honey-root");
+  assert.equal(isolatedPosix.PI_CODING_AGENT_DIR, "/custom/honey-root/pi-agent");
 });

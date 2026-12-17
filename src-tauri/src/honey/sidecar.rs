@@ -1,8 +1,8 @@
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-
-use tokio::sync::mpsc;
+use std::time::Duration;
 
 use crate::honey::error::{HoneyError, HoneyResult};
 
@@ -12,10 +12,26 @@ use std::os::windows::process::CommandExt as _;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Expected `cua-driver` wire contract version (`cua-driver-contract`).
+/// Expected `cua-driver` legacy wire contract version (`cua-driver-contract`).
 pub const EXPECTED_CONTRACT_VERSION: &str = "0.9.0";
+/// Expected `cua-driver manifest` schema version.
+pub const EXPECTED_MANIFEST_SCHEMA_VERSION: &str = "1";
 /// Expected MCP protocol version negotiated during stdio initialize.
 pub const EXPECTED_MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+/// Expected MCP `serverInfo.name` reported by `cua-driver`.
+pub const EXPECTED_MCP_SERVER_NAME: &str = "cua-driver";
+/// Required MCP tool names verified during `SidecarManager::probe_health()`.
+pub const REQUIRED_MCP_TOOLS: &[&str] = &[
+    "list_apps",
+    "list_windows",
+    "get_window_state",
+    "click",
+    "drag",
+    "scroll",
+    "type_text",
+    "hotkey",
+    "verify_state",
+];
 /// Explicit environment override pointing directly to `cua-driver.exe`.
 pub const HONEY_CUA_DRIVER_PATH_ENV: &str = "HONEY_CUA_DRIVER_PATH";
 
@@ -29,9 +45,7 @@ pub struct SidecarResolveInput {
 }
 
 /// Source tier that produced a resolved `cua-driver` binary path.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum SidecarSource {
     EnvOverride,
@@ -47,21 +61,6 @@ pub struct SidecarResolution {
     pub driver_exe: PathBuf,
     pub uia_helper_exe: Option<PathBuf>,
     pub source: SidecarSource,
-}
-
-/// Bounded internal telemetry events emitted by [`SidecarManager`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SidecarEvent {
-    HealthProbed {
-        binary_path: String,
-        driver_version: Option<String>,
-    },
-    ChildRegistered {
-        pid: u32,
-    },
-    ShutdownCompleted {
-        terminated_count: usize,
-    },
 }
 
 /// IPC-safe health summary returned by `honey_sidecar_health`.
@@ -126,7 +125,14 @@ pub fn resolve_cua_driver_binary(input: &SidecarResolveInput) -> HoneyResult<Sid
     }
 
     if let Some(resource_dir) = &input.resource_dir {
-        let bundled = resource_dir.join("bin").join(driver_executable_name());
+        let resources = resource_dir.join("resources");
+        let bundled = if resources.join("bin").is_dir() {
+            resources.as_path()
+        } else {
+            resource_dir.as_path()
+        }
+        .join("bin")
+        .join(driver_executable_name());
         if bundled.is_file() {
             return Ok(SidecarResolution {
                 uia_helper_exe: sibling_uia_helper(&bundled),
@@ -193,25 +199,95 @@ pub fn resolve_cua_driver_binary(input: &SidecarResolveInput) -> HoneyResult<Sid
     )))
 }
 
-/// Validates manifest/version output from a resolved `cua-driver` binary.
+/// Live MCP `initialize` + `tools/list` probe result used by [`validate_sidecar_probe_with_mcp`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpProbeOutcome {
+    pub protocol_version: String,
+    pub server_name: String,
+    pub server_version: Option<String>,
+    pub tool_names: Vec<String>,
+}
+
+/// Validates manifest/version output from a resolved `cua-driver` binary without an MCP handshake.
+///
+/// Without a verified [`McpProbeOutcome`], `contract_matched` is strictly `false` (never false-green).
 pub fn validate_sidecar_probe_output(
     resolution: &SidecarResolution,
     manifest_stdout: Option<&str>,
     version_stdout: Option<&str>,
     active_children: u32,
 ) -> HoneyResult<SidecarHealthReport> {
-    let mut driver_version: Option<String> = None;
-    let mut observed_contract: Option<String> = None;
+    validate_sidecar_probe_with_mcp(
+        resolution,
+        manifest_stdout,
+        version_stdout,
+        None,
+        active_children,
+    )
+}
 
-    if let Some(raw_manifest) = manifest_stdout.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw_manifest) {
-            if let Some(ver) = value.get("binary_version").and_then(|v| v.as_str()) {
-                driver_version = Some(ver.to_owned());
-            }
-            if let Some(contract) = value.get("contract_version").and_then(|v| v.as_str()) {
-                observed_contract = Some(contract.to_owned());
-            }
-        }
+/// Validates manifest JSON (`schema_version == "1"`, `mcp_invocation.args` contains `"mcp"`,
+/// optional `contract_version == EXPECTED_CONTRACT_VERSION`) AND optional live MCP `initialize`
+/// + `tools/list` capabilities.
+pub fn validate_sidecar_probe_with_mcp(
+    resolution: &SidecarResolution,
+    manifest_stdout: Option<&str>,
+    version_stdout: Option<&str>,
+    mcp_probe: Option<&McpProbeOutcome>,
+    active_children: u32,
+) -> HoneyResult<SidecarHealthReport> {
+    let raw_manifest = manifest_stdout
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            HoneyError::ContractMismatch(
+                "cua-driver manifest output is missing or empty".to_owned(),
+            )
+        })?;
+
+    let manifest_json: serde_json::Value = serde_json::from_str(raw_manifest).map_err(|err| {
+        HoneyError::ContractMismatch(format!("cua-driver manifest output is invalid JSON: {err}"))
+    })?;
+
+    let schema_version = manifest_json
+        .get("schema_version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            HoneyError::ContractMismatch("cua-driver manifest missing `schema_version`".to_owned())
+        })?;
+
+    if schema_version != EXPECTED_MANIFEST_SCHEMA_VERSION {
+        return Err(HoneyError::ContractMismatch(format!(
+            "cua-driver manifest schema_version `{schema_version}` does not match expected `{EXPECTED_MANIFEST_SCHEMA_VERSION}`"
+        )));
+    }
+
+    let has_mcp_arg = manifest_json
+        .get("mcp_invocation")
+        .and_then(|m| m.get("args"))
+        .and_then(|a| a.as_array())
+        .is_some_and(|args| args.iter().any(|item| item.as_str() == Some("mcp")));
+    if !has_mcp_arg {
+        return Err(HoneyError::ContractMismatch(
+            "cua-driver manifest missing `mcp_invocation.args` containing `mcp`".to_owned(),
+        ));
+    }
+
+    let mut driver_version = manifest_json
+        .get("binary_version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if driver_version.is_none() {
+        driver_version = mcp_probe
+            .and_then(|m| m.server_version.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
     }
 
     if driver_version.is_none() {
@@ -221,6 +297,13 @@ pub fn validate_sidecar_probe_output(
             .map(str::to_owned);
     }
 
+    let observed_contract = manifest_json
+        .get("contract_version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
     if let Some(contract) = &observed_contract {
         if contract != EXPECTED_CONTRACT_VERSION {
             return Err(HoneyError::ContractMismatch(format!(
@@ -228,6 +311,47 @@ pub fn validate_sidecar_probe_output(
             )));
         }
     }
+
+    let (contract_version, contract_matched, message) = if let Some(mcp) = mcp_probe {
+        let proto = mcp.protocol_version.trim();
+        if proto != EXPECTED_MCP_PROTOCOL_VERSION {
+            return Err(HoneyError::ContractMismatch(format!(
+                "cua-driver MCP protocolVersion `{proto}` does not match expected `{EXPECTED_MCP_PROTOCOL_VERSION}`"
+            )));
+        }
+        let server_name = mcp.server_name.trim();
+        if server_name != EXPECTED_MCP_SERVER_NAME {
+            return Err(HoneyError::ContractMismatch(format!(
+                "cua-driver MCP serverInfo.name `{server_name}` does not match expected `{EXPECTED_MCP_SERVER_NAME}`"
+            )));
+        }
+        let missing_tools: Vec<&str> = REQUIRED_MCP_TOOLS
+            .iter()
+            .copied()
+            .filter(|req| !mcp.tool_names.iter().any(|name| name == req))
+            .collect();
+        if !missing_tools.is_empty() {
+            return Err(HoneyError::ContractMismatch(format!(
+                "cua-driver MCP tools/list missing required tool(s): {}",
+                missing_tools.join(", ")
+            )));
+        }
+
+        let resolved_contract =
+            observed_contract.unwrap_or_else(|| format!("mcp-schema-v{schema_version}/{proto}"));
+        (
+            resolved_contract,
+            true,
+            "cua-driver manifest and MCP capabilities verified".to_owned(),
+        )
+    } else {
+        let unverified_contract = observed_contract.unwrap_or_else(|| "unverified-mcp".to_owned());
+        (
+            unverified_contract,
+            false,
+            "cua-driver manifest validated; MCP initialize/tools probe not run".to_owned(),
+        )
+    };
 
     Ok(SidecarHealthReport {
         available: true,
@@ -238,11 +362,11 @@ pub fn validate_sidecar_probe_output(
             .map(|p| p.to_string_lossy().into_owned()),
         source: Some(resolution.source),
         driver_version,
-        contract_version: EXPECTED_CONTRACT_VERSION.to_owned(),
+        contract_version,
         expected_mcp_protocol: EXPECTED_MCP_PROTOCOL_VERSION.to_owned(),
-        contract_matched: true,
+        contract_matched,
         active_children,
-        message: "cua-driver resolved explicitly and ready".to_owned(),
+        message,
     })
 }
 
@@ -261,19 +385,14 @@ fn hidden_command(program: &Path) -> Command {
 pub struct SidecarManager {
     resolve_input: Arc<Mutex<SidecarResolveInput>>,
     children: Arc<Mutex<Vec<Child>>>,
-    event_tx: mpsc::Sender<SidecarEvent>,
-    _event_rx: Arc<Mutex<mpsc::Receiver<SidecarEvent>>>,
 }
 
 impl SidecarManager {
-    /// Builds a [`SidecarManager`] with explicit search roots and bounded internal event channel.
+    /// Builds a [`SidecarManager`] with explicit search roots and tracked child registry.
     pub fn new(resolve_input: SidecarResolveInput) -> Self {
-        let (event_tx, event_rx) = mpsc::channel(32);
         Self {
             resolve_input: Arc::new(Mutex::new(resolve_input)),
             children: Arc::new(Mutex::new(Vec::new())),
-            event_tx,
-            _event_rx: Arc::new(Mutex::new(event_rx)),
         }
     }
 
@@ -302,32 +421,27 @@ impl SidecarManager {
 
     /// Resolves the active `cua-driver` binary without touching `PATH`.
     pub fn resolve_binary(&self) -> HoneyResult<SidecarResolution> {
-        let guard = self
-            .resolve_input
-            .lock()
-            .map_err(|err| HoneyError::Internal(format!("sidecar resolver mutex poisoned: {err}")))?;
+        let guard = self.resolve_input.lock().map_err(|err| {
+            HoneyError::Internal(format!("sidecar resolver mutex poisoned: {err}"))
+        })?;
         resolve_cua_driver_binary(&guard)
     }
 
     /// Tracks a spawned sidecar child process so it is killed and reaped on host exit.
     pub fn register_child(&self, child: Child) -> HoneyResult<()> {
-        let pid = child.id();
-        let mut guard = self
-            .children
-            .lock()
-            .map_err(|err| HoneyError::Internal(format!("sidecar children mutex poisoned: {err}")))?;
+        let mut guard = self.children.lock().map_err(|err| {
+            HoneyError::Internal(format!("sidecar children mutex poisoned: {err}"))
+        })?;
         prune_finished_children(&mut guard);
         guard.push(child);
-        let _ = self.event_tx.try_send(SidecarEvent::ChildRegistered { pid });
         Ok(())
     }
 
     /// Returns the number of currently live tracked sidecar child processes.
     pub fn active_child_count(&self) -> HoneyResult<u32> {
-        let mut guard = self
-            .children
-            .lock()
-            .map_err(|err| HoneyError::Internal(format!("sidecar children mutex poisoned: {err}")))?;
+        let mut guard = self.children.lock().map_err(|err| {
+            HoneyError::Internal(format!("sidecar children mutex poisoned: {err}"))
+        })?;
         prune_finished_children(&mut guard);
         Ok(u32::try_from(guard.len()).unwrap_or(u32::MAX))
     }
@@ -353,13 +467,11 @@ impl SidecarManager {
             }
         }
 
-        let _ = self.event_tx.try_send(SidecarEvent::ShutdownCompleted {
-            terminated_count: terminated,
-        });
         Ok(terminated)
     }
 
-    /// Probes the resolved sidecar executable (`manifest` + `--version`) and verifies contract version.
+    /// Probes the resolved sidecar executable (`manifest`, `--version`, and live MCP `initialize` + `tools/list`)
+    /// and verifies manifest + MCP contract compatibility.
     pub fn probe_health(&self) -> HoneyResult<SidecarHealthReport> {
         let resolution = self.resolve_binary()?;
         let active_children = self.active_child_count()?;
@@ -378,19 +490,247 @@ impl SidecarManager {
             .filter(|out| out.status.success())
             .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
 
-        let report = validate_sidecar_probe_output(
+        let mcp_probe = probe_mcp_capabilities(&resolution.driver_exe)?;
+
+        let report = validate_sidecar_probe_with_mcp(
             &resolution,
             manifest_out.as_deref(),
             version_out.as_deref(),
+            Some(&mcp_probe),
             active_children,
         )?;
 
-        let _ = self.event_tx.try_send(SidecarEvent::HealthProbed {
-            binary_path: resolution.driver_exe.to_string_lossy().into_owned(),
-            driver_version: report.driver_version.clone(),
-        });
-
         Ok(report)
+    }
+}
+
+struct ProbeChildGuard {
+    child: Option<Child>,
+}
+
+impl ProbeChildGuard {
+    fn new(child: Child) -> Self {
+        Self { child: Some(child) }
+    }
+}
+
+impl Drop for ProbeChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+fn probe_mcp_capabilities(driver_exe: &Path) -> HoneyResult<McpProbeOutcome> {
+    let mut cmd = Command::new(driver_exe);
+    cmd.args(["mcp", "--direct"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let mut child = cmd.spawn().map_err(|err| {
+        HoneyError::SidecarUnavailable(format!(
+            "failed to spawn cua-driver MCP probe {}: {err}",
+            driver_exe.display()
+        ))
+    })?;
+
+    let mut stdin = child.stdin.take().ok_or_else(|| {
+        let _ = child.kill();
+        let _ = child.wait();
+        HoneyError::SidecarUnavailable("cua-driver MCP probe missing piped stdin".to_owned())
+    })?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        let _ = child.kill();
+        let _ = child.wait();
+        HoneyError::SidecarUnavailable("cua-driver MCP probe missing piped stdout".to_owned())
+    })?;
+
+    let _guard = ProbeChildGuard::new(child);
+
+    let (line_tx, line_rx) = std::sync::mpsc::sync_channel::<HoneyResult<String>>(16);
+    std::thread::Builder::new()
+        .name("honey-cua-probe".to_owned())
+        .spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => {
+                        let _ = line_tx.send(Err(HoneyError::SidecarUnavailable(
+                            "cua-driver MCP probe closed stdout unexpectedly".to_owned(),
+                        )));
+                        break;
+                    }
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if line_tx.send(Ok(trimmed.to_owned())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = line_tx.send(Err(HoneyError::SidecarUnavailable(format!(
+                            "cua-driver MCP probe stdout read failed: {err}"
+                        ))));
+                        break;
+                    }
+                }
+            }
+        })
+        .map_err(|err| {
+            HoneyError::Internal(format!("failed to start cua probe reader thread: {err}"))
+        })?;
+
+    let init_res = send_and_wait_probe_rpc(
+        &mut stdin,
+        &line_rx,
+        1,
+        "initialize",
+        &serde_json::json!({
+            "protocolVersion": EXPECTED_MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {
+                "name": "honey-desktop-probe",
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        }),
+    )?;
+
+    let protocol_version = init_res
+        .get("protocolVersion")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let server_info = init_res.get("serverInfo");
+    let server_name = server_info
+        .and_then(|s| s.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let server_version = server_info
+        .and_then(|s| s.get("version"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let notif = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized",
+        "params": {}
+    });
+    let notif_line = serde_json::to_string(&notif).map_err(|err| {
+        HoneyError::Internal(format!(
+            "failed to encode MCP initialized notification: {err}"
+        ))
+    })?;
+    writeln!(stdin, "{notif_line}").map_err(|err| {
+        HoneyError::SidecarUnavailable(format!("cua-driver MCP probe stdin write failed: {err}"))
+    })?;
+    stdin.flush().map_err(|err| {
+        HoneyError::SidecarUnavailable(format!("cua-driver MCP probe stdin flush failed: {err}"))
+    })?;
+
+    let tools_res = send_and_wait_probe_rpc(
+        &mut stdin,
+        &line_rx,
+        2,
+        "tools/list",
+        &serde_json::json!({}),
+    )?;
+
+    let tool_names = tools_res
+        .get("tools")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    Ok(McpProbeOutcome {
+        protocol_version,
+        server_name,
+        server_version,
+        tool_names,
+    })
+}
+
+fn send_and_wait_probe_rpc(
+    stdin: &mut std::process::ChildStdin,
+    line_rx: &std::sync::mpsc::Receiver<HoneyResult<String>>,
+    id: u64,
+    method: &str,
+    params: &serde_json::Value,
+) -> HoneyResult<serde_json::Value> {
+    let payload = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params
+    });
+    let encoded = serde_json::to_string(&payload).map_err(|err| {
+        HoneyError::Internal(format!("failed to encode MCP probe JSON-RPC: {err}"))
+    })?;
+    writeln!(stdin, "{encoded}").map_err(|err| {
+        HoneyError::SidecarUnavailable(format!("cua-driver MCP probe stdin write failed: {err}"))
+    })?;
+    stdin.flush().map_err(|err| {
+        HoneyError::SidecarUnavailable(format!("cua-driver MCP probe stdin flush failed: {err}"))
+    })?;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .unwrap_or(Duration::ZERO);
+        if remaining.is_zero() {
+            return Err(HoneyError::SidecarUnavailable(format!(
+                "cua-driver MCP probe `{method}` timed out after 8s"
+            )));
+        }
+        let line = line_rx.recv_timeout(remaining).map_err(|err| {
+            HoneyError::SidecarUnavailable(format!(
+                "cua-driver MCP probe `{method}` timed out or closed: {err}"
+            ))
+        })??;
+        let msg: serde_json::Value = serde_json::from_str(&line).map_err(|err| {
+            HoneyError::ContractMismatch(format!(
+                "cua-driver MCP probe returned invalid JSON: {err}"
+            ))
+        })?;
+        if msg.get("id").and_then(|v| v.as_u64()) != Some(id) {
+            continue;
+        }
+        if let Some(err_obj) = msg.get("error") {
+            let err_msg = err_obj
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown MCP error");
+            return Err(HoneyError::ContractMismatch(format!(
+                "cua-driver MCP probe `{method}` failed: {err_msg}"
+            )));
+        }
+        return Ok(msg
+            .get("result")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null));
     }
 }
 
@@ -445,7 +785,9 @@ mod tests {
             workspace_cua_root: Some(dir.path().join("workspace")),
             local_install_dir: None,
         });
-        assert!(matches!(r1, Ok(ref r) if r.driver_exe == env_bin && r.source == SidecarSource::EnvOverride));
+        assert!(
+            matches!(r1, Ok(ref r) if r.driver_exe == env_bin && r.source == SidecarSource::EnvOverride)
+        );
 
         // Fail closed if explicit override path is missing (must NOT fall back).
         let r_bad_override = resolve_cua_driver_binary(&SidecarResolveInput {
@@ -454,7 +796,10 @@ mod tests {
             workspace_cua_root: Some(dir.path().join("workspace")),
             local_install_dir: None,
         });
-        assert!(matches!(r_bad_override, Err(HoneyError::SidecarUnavailable(_))));
+        assert!(matches!(
+            r_bad_override,
+            Err(HoneyError::SidecarUnavailable(_))
+        ));
 
         // Priority 2: bundled resource_dir/bin + sibling UIA helper.
         let r2 = resolve_cua_driver_binary(&SidecarResolveInput {
@@ -477,7 +822,9 @@ mod tests {
             workspace_cua_root: Some(dir.path().join("workspace")),
             local_install_dir: None,
         });
-        assert!(matches!(r3, Ok(ref r) if r.driver_exe == rel_bin && r.source == SidecarSource::WorkspaceRelease));
+        assert!(
+            matches!(r3, Ok(ref r) if r.driver_exe == rel_bin && r.source == SidecarSource::WorkspaceRelease)
+        );
 
         // Priority 5: explicit LOCALAPPDATA Programs\Cua\cua-driver\bin fallback.
         let local_bin_dir = dir.path().join("localappdata-bin");
@@ -494,7 +841,9 @@ mod tests {
             workspace_cua_root: Some(dir.path().join("empty-workspace")),
             local_install_dir: Some(local_bin_dir),
         });
-        assert!(matches!(r5, Ok(ref r) if r.driver_exe == local_bin && r.source == SidecarSource::InstalledLocalAppData));
+        assert!(
+            matches!(r5, Ok(ref r) if r.driver_exe == local_bin && r.source == SidecarSource::InstalledLocalAppData)
+        );
 
         // Negative control: empty explicit locations return SidecarUnavailable (never falls back to PATH).
         let r_none = resolve_cua_driver_binary(&SidecarResolveInput {
@@ -514,30 +863,144 @@ mod tests {
             source: SidecarSource::BundledResource,
         };
 
+        let valid_mcp = McpProbeOutcome {
+            protocol_version: EXPECTED_MCP_PROTOCOL_VERSION.to_owned(),
+            server_name: EXPECTED_MCP_SERVER_NAME.to_owned(),
+            server_version: Some("0.73.3".to_owned()),
+            tool_names: REQUIRED_MCP_TOOLS.iter().map(|s| (*s).to_owned()).collect(),
+        };
+
+        // 1. Missing/invalid manifest fails closed with ContractMismatch.
+        assert!(matches!(
+            validate_sidecar_probe_output(&resolution, None, None, 0),
+            Err(HoneyError::ContractMismatch(_))
+        ));
+        assert!(matches!(
+            validate_sidecar_probe_output(&resolution, Some("not-json"), None, 0),
+            Err(HoneyError::ContractMismatch(_))
+        ));
+
+        // 2. Wrong schema_version or missing mcp_invocation.args "mcp" fails closed.
+        assert!(matches!(
+            validate_sidecar_probe_output(
+                &resolution,
+                Some(
+                    r#"{"schema_version":"2","binary_version":"0.73.3","mcp_invocation":{"args":["mcp"]}}"#
+                ),
+                None,
+                0,
+            ),
+            Err(HoneyError::ContractMismatch(_))
+        ));
+        assert!(matches!(
+            validate_sidecar_probe_output(
+                &resolution,
+                Some(
+                    r#"{"schema_version":"1","binary_version":"0.73.3","mcp_invocation":{"args":["serve"]}}"#
+                ),
+                None,
+                0,
+            ),
+            Err(HoneyError::ContractMismatch(_))
+        ));
+
+        // 3. Explicit contract_version mismatch fails closed.
         let mismatch = validate_sidecar_probe_output(
             &resolution,
-            Some(r#"{"binary_version":"0.41.1","contract_version":"0.5.0"}"#),
+            Some(
+                r#"{"schema_version":"1","binary_version":"0.41.1","contract_version":"0.5.0","mcp_invocation":{"args":["mcp"]}}"#,
+            ),
             None,
             0,
         );
         assert!(matches!(mismatch, Err(HoneyError::ContractMismatch(_))));
 
-        let valid = validate_sidecar_probe_output(
+        // 4. Without MCP probe, missing contract_version MUST NOT report false-green contract_matched=true.
+        let manifest_only = validate_sidecar_probe_output(
             &resolution,
-            Some(r#"{"binary_version":"0.55.0","contract_version":"0.9.0"}"#),
-            Some("cua-driver 0.55.0"),
+            Some(r#"{"schema_version":"1","binary_version":"0.73.3","mcp_invocation":{"command":"cua-driver.exe","args":["mcp"]}}"#),
+            None,
+            0,
+        )
+        .expect("manifest-only report");
+        assert!(!manifest_only.contract_matched);
+
+        // 5. Live 0.73.3 schema (no contract_version) + valid MCP initialize/tools/list -> contract_matched=true with "mcp-schema-v1/2025-06-18".
+        let live_073 = validate_sidecar_probe_with_mcp(
+            &resolution,
+            Some(r#"{"schema_version":"1","binary_version":"0.73.3","mcp_invocation":{"command":"cua-driver.exe","args":["mcp"]}}"#),
+            None,
+            Some(&valid_mcp),
             1,
-        );
-        match valid {
-            Ok(report) => {
-                assert!(report.available);
-                assert!(report.contract_matched);
-                assert_eq!(report.driver_version.as_deref(), Some("0.55.0"));
-                assert_eq!(report.contract_version, EXPECTED_CONTRACT_VERSION);
-                assert_eq!(report.active_children, 1);
-            }
-            Err(err) => panic!("expected valid probe report, got {err}"),
-        }
+        )
+        .expect("valid 0.73.3 probe");
+        assert!(live_073.available);
+        assert!(live_073.contract_matched);
+        assert_eq!(live_073.driver_version.as_deref(), Some("0.73.3"));
+        assert_eq!(live_073.contract_version, "mcp-schema-v1/2025-06-18");
+        assert_eq!(live_073.active_children, 1);
+
+        // 6. Legacy manifest with matching contract_version="0.9.0" + valid MCP -> preserves "0.9.0".
+        let legacy_ok = validate_sidecar_probe_with_mcp(
+            &resolution,
+            Some(r#"{"schema_version":"1","binary_version":"0.55.0","contract_version":"0.9.0","mcp_invocation":{"args":["mcp"]}}"#),
+            Some("cua-driver 0.55.0"),
+            Some(&valid_mcp),
+            1,
+        )
+        .expect("valid legacy probe");
+        assert!(legacy_ok.contract_matched);
+        assert_eq!(legacy_ok.contract_version, EXPECTED_CONTRACT_VERSION);
+
+        // 7. MCP protocolVersion, serverInfo.name, and missing required tool negative controls.
+        let bad_proto = McpProbeOutcome {
+            protocol_version: "2024-11-05".to_owned(),
+            ..valid_mcp.clone()
+        };
+        assert!(matches!(
+            validate_sidecar_probe_with_mcp(
+                &resolution,
+                Some(
+                    r#"{"schema_version":"1","binary_version":"0.73.3","mcp_invocation":{"args":["mcp"]}}"#
+                ),
+                None,
+                Some(&bad_proto),
+                0,
+            ),
+            Err(HoneyError::ContractMismatch(_))
+        ));
+
+        let bad_server = McpProbeOutcome {
+            server_name: "other-driver".to_owned(),
+            ..valid_mcp.clone()
+        };
+        assert!(matches!(
+            validate_sidecar_probe_with_mcp(
+                &resolution,
+                Some(
+                    r#"{"schema_version":"1","binary_version":"0.73.3","mcp_invocation":{"args":["mcp"]}}"#
+                ),
+                None,
+                Some(&bad_server),
+                0,
+            ),
+            Err(HoneyError::ContractMismatch(_))
+        ));
+
+        let mut missing_tool = valid_mcp;
+        missing_tool.tool_names.retain(|t| t != "verify_state");
+        assert!(matches!(
+            validate_sidecar_probe_with_mcp(
+                &resolution,
+                Some(
+                    r#"{"schema_version":"1","binary_version":"0.73.3","mcp_invocation":{"args":["mcp"]}}"#
+                ),
+                None,
+                Some(&missing_tool),
+                0,
+            ),
+            Err(HoneyError::ContractMismatch(_))
+        ));
     }
 
     #[test]

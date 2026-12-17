@@ -2,9 +2,7 @@ use crate::honey::cua_gateway::CropRegion;
 use crate::honey::error::{HoneyError, HoneyResult};
 
 /// Physical screen bounding box in Virtual Desktop pixel coordinates (`SPEC-M2` 3.1).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenRect {
     pub x: i32,
@@ -30,11 +28,7 @@ impl ScreenRect {
 
     /// Half-open containment `[x, x + width) x [y, y + height)`.
     pub fn contains_point(&self, px: i32, py: i32) -> bool {
-        self.is_valid()
-            && px >= self.x
-            && py >= self.y
-            && px < self.right()
-            && py < self.bottom()
+        self.is_valid() && px >= self.x && py >= self.y && px < self.right() && py < self.bottom()
     }
 
     pub fn center(&self) -> (i32, i32) {
@@ -149,6 +143,41 @@ impl ScreenRect {
     }
 }
 
+/// Raw CSS/logical viewport selection bounds submitted by the Region Picker overlay before
+/// Rust converts them into physical desktop coordinates using the picker origin & DPI scale.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LogicalSelectionRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub origin_physical_x: Option<i32>,
+    pub origin_physical_y: Option<i32>,
+    pub dpi_scale: Option<f64>,
+}
+
+impl LogicalSelectionRect {
+    /// Converts this logical selection into physical screen coordinates, using fallback
+    /// origin/DPI values resolved by Rust when the caller omitted them.
+    pub fn to_physical(
+        &self,
+        fallback_origin_x: i32,
+        fallback_origin_y: i32,
+        fallback_dpi_scale: f64,
+    ) -> HoneyResult<ScreenRect> {
+        ScreenRect::logical_to_physical(
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+            self.origin_physical_x.unwrap_or(fallback_origin_x),
+            self.origin_physical_y.unwrap_or(fallback_origin_y),
+            self.dpi_scale.unwrap_or(fallback_dpi_scale),
+        )
+    }
+}
+
 /// Active hardware-enforced window region lock bound to an external HWND and PID (`SPEC-M2` 3.1).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -162,10 +191,12 @@ pub struct ActiveRegionLock {
     pub relative_rect: ScreenRect,
     pub dpi_scale: f64,
     pub locked_at: String,
+    #[serde(default)]
+    pub snapshot_file_path: Option<String>,
 }
 
 /// Live window metadata returned by [`WindowInspectorPort`].
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowSnapshot {
     pub hwnd: u64,
@@ -189,9 +220,33 @@ pub struct UiaElementSummary {
     pub clickable: bool,
 }
 
+/// Focused UIA/Win32 control geometry returned by [`WindowInspectorPort`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusedElementInfo {
+    pub hwnd: u64,
+    pub bounds: ScreenRect,
+}
+
 /// Port decoupling live HWND/bounds/PID inspection from Win32 FFI for deterministic unit testing.
 pub trait WindowInspectorPort: Send + Sync {
     fn inspect_window(&self, hwnd: u64) -> HoneyResult<Option<WindowSnapshot>>;
+
+    fn focused_element(&self) -> HoneyResult<Option<FocusedElementInfo>> {
+        Ok(None)
+    }
+
+    fn find_matching_windows(
+        &self,
+        _process_name: &str,
+        _title_hint: &str,
+    ) -> HoneyResult<Vec<WindowSnapshot>> {
+        Ok(Vec::new())
+    }
+
+    fn list_visible_windows(&self) -> HoneyResult<Vec<WindowSnapshot>> {
+        Ok(Vec::new())
+    }
 }
 
 #[cfg(test)]
@@ -251,5 +306,35 @@ mod tests {
         assert_eq!(px_150.y, 101);
         assert_eq!(px_150.width, 300);
         assert_eq!(px_150.height, 180);
+    }
+
+    #[test]
+    fn active_region_lock_snapshot_field_is_backward_compatible() {
+        let legacy_json = r#"{
+            "lockId": "lock-legacy",
+            "targetHwnd": 123,
+            "targetPid": 456,
+            "processName": "acad.exe",
+            "windowTitle": "Drawing1",
+            "allowedRect": { "x": 10, "y": 20, "width": 300, "height": 200 },
+            "relativeRect": { "x": 5, "y": 5, "width": 300, "height": 200 },
+            "dpiScale": 1.25,
+            "lockedAt": "1700000000000"
+        }"#;
+        let legacy: ActiveRegionLock =
+            serde_json::from_str(legacy_json).expect("legacy ActiveRegionLock without snapshot");
+        assert_eq!(legacy.snapshot_file_path, None);
+
+        let with_snap = ActiveRegionLock {
+            snapshot_file_path: Some("captures/lock-1.png".to_owned()),
+            ..legacy
+        };
+        let roundtrip: ActiveRegionLock =
+            serde_json::from_str(&serde_json::to_string(&with_snap).expect("serialize"))
+                .expect("deserialize");
+        assert_eq!(
+            roundtrip.snapshot_file_path.as_deref(),
+            Some("captures/lock-1.png")
+        );
     }
 }

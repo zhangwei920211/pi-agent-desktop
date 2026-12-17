@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type Ref } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { isImeComposing } from "@/lib/ime";
@@ -15,6 +15,7 @@ export interface ModelSelectorOption {
 }
 
 interface ModelSelectorProps {
+  triggerRef?: Ref<HTMLButtonElement>;
   options: ModelSelectorOption[];
   value?: { provider: string; modelId: string } | null;
   onChange: (provider: string, modelId: string) => void;
@@ -55,6 +56,7 @@ export function filterModelOptions(options: ModelSelectorOption[], query: string
 }
 
 export function ModelSelector({
+  triggerRef,
   options,
   value,
   onChange,
@@ -180,6 +182,7 @@ export function ModelSelector({
       }}
     >
       <button
+        ref={triggerRef}
         type="button"
         aria-label={ariaLabel ?? buttonTitle}
         aria-haspopup="listbox"

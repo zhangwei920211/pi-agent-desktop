@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 use kreuzberg::{ExtractionConfig, OutputFormat};
 use sha2::{Digest, Sha256};
@@ -17,6 +17,41 @@ pub struct ParsedDocChunk {
     pub chunk_index: i32,
     pub content: String,
     pub content_hash: String,
+}
+
+fn decode_help_text(bytes: &[u8], html: bool) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        if !html || !declares_gb_charset(text) {
+            return Cow::Borrowed(text);
+        }
+    }
+    encoding_rs::GB18030.decode_without_bom_handling(bytes).0
+}
+
+// Both <meta charset=...> and legacy http-equiv Content-Type declarations occur in CHM.
+fn declares_gb_charset(html: &str) -> bool {
+    html.split('<').skip(1).any(|tag| {
+        if !tag.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("meta")) {
+            return false;
+        }
+        let tag = tag
+            .split('>')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let Some((_, value)) = tag.split_once("charset") else {
+            return false;
+        };
+        let Some(value) = value.trim_start().strip_prefix('=') else {
+            return false;
+        };
+        let label = value
+            .trim_start()
+            .trim_start_matches(['\'', '"'])
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next();
+        matches!(label, Some("gb2312" | "gbk" | "gb18030"))
+    })
 }
 
 /// Parses a local documentation file (`.pdf`, `.docx`, `.xlsx`, `.pptx`, `.chm`, `.html`, `.md`, `.txt`)
@@ -39,19 +74,6 @@ pub fn parse_document_file(path: &Path) -> HoneyResult<Vec<ParsedDocChunk>> {
         return parse_chm_file(path, &source_label);
     }
 
-    if ext == "md" || ext == "txt" {
-        let bytes = std::fs::read(path)?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        return Ok(chunk_text_with_sections(
-            &source_label,
-            None,
-            &text,
-            DEFAULT_CHUNK_MAX_CHARS,
-            DEFAULT_CHUNK_OVERLAP_CHARS,
-            0,
-        ));
-    }
-
     let mime = mime_for_extension(&ext).ok_or_else(|| {
         HoneyError::InvalidInput(format!(
             "unsupported documentation format `.{ext}` for {}",
@@ -59,16 +81,21 @@ pub fn parse_document_file(path: &Path) -> HoneyResult<Vec<ParsedDocChunk>> {
         ))
     })?;
 
+    if mime.starts_with("text/") {
+        return parse_document_bytes(&source_label, mime, &std::fs::read(path)?);
+    }
+
     let path_owned = path.to_path_buf();
     let mime_owned = mime.to_owned();
     let extracted = run_without_nested_tokio_panic(move || {
-        kreuzberg::extract_file_sync(&path_owned, Some(&mime_owned), &extraction_config())
-            .map_err(|err| {
+        kreuzberg::extract_file_sync(&path_owned, Some(&mime_owned), &extraction_config()).map_err(
+            |err| {
                 HoneyError::InvalidInput(format!(
                     "kreuzberg failed to extract {}: {err}",
                     path_owned.display()
                 ))
-            })
+            },
+        )
     })?;
 
     let combined = format_extraction_text(&extracted.content, &extracted.tables);
@@ -82,7 +109,7 @@ pub fn parse_document_file(path: &Path) -> HoneyResult<Vec<ParsedDocChunk>> {
     ))
 }
 
-/// Parses raw in-memory document bytes for a declared MIME type using `kreuzberg` (or UTF-8 for plain text).
+/// Parses raw document bytes, transcoding legacy Chinese help pages before extraction.
 pub fn parse_document_bytes(
     source_label: &str,
     mime_type: &str,
@@ -95,7 +122,7 @@ pub fn parse_document_bytes(
     }
 
     if mime_type == "text/plain" || mime_type == "text/markdown" {
-        let text = String::from_utf8_lossy(bytes).into_owned();
+        let text = decode_help_text(bytes, false);
         return Ok(chunk_text_with_sections(
             source_label,
             None,
@@ -106,17 +133,19 @@ pub fn parse_document_bytes(
         ));
     }
 
-    let payload = bytes.to_vec();
+    let payload = if mime_type == "text/html" {
+        decode_help_text(bytes, true).into_owned().into_bytes()
+    } else {
+        bytes.to_vec()
+    };
     let mime_owned = mime_type.to_owned();
     let label_owned = source_label.to_owned();
     let extracted = run_without_nested_tokio_panic(move || {
-        kreuzberg::extract_bytes_sync(&payload, &mime_owned, &extraction_config()).map_err(
-            |err| {
-                HoneyError::InvalidInput(format!(
-                    "kreuzberg failed to extract bytes for `{label_owned}` ({mime_owned}): {err}"
-                ))
-            },
-        )
+        kreuzberg::extract_bytes_sync(&payload, &mime_owned, &extraction_config()).map_err(|err| {
+            HoneyError::InvalidInput(format!(
+                "kreuzberg failed to extract bytes for `{label_owned}` ({mime_owned}): {err}"
+            ))
+        })
     })?;
 
     let combined = format_extraction_text(&extracted.content, &extracted.tables);
@@ -163,17 +192,18 @@ fn parse_chm_file(path: &Path, source_label: &str) -> HoneyResult<Vec<ParsedDocC
             _ => continue,
         };
 
+        let decoded = decode_help_text(&raw_bytes, is_html);
         let page_text = if is_html {
-            let html_bytes = raw_bytes.clone();
+            let html_bytes = decoded.as_bytes().to_vec();
             match run_without_nested_tokio_panic(move || {
                 kreuzberg::extract_bytes_sync(&html_bytes, "text/html", &extraction_config())
                     .map_err(|err| HoneyError::InvalidInput(err.to_string()))
             }) {
                 Ok(res) if !res.content.trim().is_empty() => res.content,
-                _ => String::from_utf8_lossy(&raw_bytes).into_owned(),
+                _ => decoded.into_owned(),
             }
         } else {
-            String::from_utf8_lossy(&raw_bytes).into_owned()
+            decoded.into_owned()
         };
 
         let produced = chunk_text_with_sections(
@@ -235,9 +265,9 @@ where
 {
     if tokio::runtime::Handle::try_current().is_ok() {
         let handle = std::thread::spawn(work);
-        handle
-            .join()
-            .map_err(|_| HoneyError::Internal("document parser worker thread panicked".to_owned()))?
+        handle.join().map_err(|_| {
+            HoneyError::Internal("document parser worker thread panicked".to_owned())
+        })?
     } else {
         work()
     }
@@ -344,7 +374,9 @@ fn split_with_overlap(text: &str, max_chars: usize, overlap_chars: usize) -> Vec
         .chain(std::iter::once(text.len()))
         .collect();
 
-    let step = max_chars.saturating_sub(overlap_chars.min(max_chars / 2)).max(1);
+    let step = max_chars
+        .saturating_sub(overlap_chars.min(max_chars / 2))
+        .max(1);
     let mut out = Vec::new();
     let mut start_char = 0_usize;
 
@@ -361,7 +393,12 @@ fn split_with_overlap(text: &str, max_chars: usize, overlap_chars: usize) -> Vec
     out
 }
 
-fn sha256_chunk_hash(source_file: &str, section_path: &str, chunk_index: i32, content: &str) -> String {
+fn sha256_chunk_hash(
+    source_file: &str,
+    section_path: &str,
+    chunk_index: i32,
+    content: &str,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(source_file.as_bytes());
     hasher.update(b"\0");
@@ -378,8 +415,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gbk_help_is_decoded_before_html_extraction_and_text_chunking() -> HoneyResult<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("augi.htm");
+        let html = b"<html><head><meta http-equiv='Content-Type' content='text/html; charset=gb2312'></head><body><p>OLE Automation \xb4\xed\xce\xf3\xd0\xc5\xcf\xa2 211</p></body></html>";
+        std::fs::write(&file, html)?;
+        let chunks = parse_document_file(&file)?;
+        assert!(chunks.iter().any(|c| c.content.contains("错误信息")));
+        assert!(chunks.iter().all(|c| !c.content.contains('\u{fffd}')));
+        assert_eq!(decode_help_text(b"\xd6\xd0\xce\xc4", false), "中文");
+        assert_eq!(decode_help_text("中文".as_bytes(), false), "中文");
+        // C2 A9 is valid in both UTF-8 and GBK. The declaration resolves the ambiguity.
+        for charset in ["GBK", "gb2312", "GB18030"] {
+            let page = format!("<META CHARSET = \"{charset}\"><p>©</p>");
+            assert!(decode_help_text(page.as_bytes(), true).contains("漏"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn heading_aware_chunker_tracks_hierarchy_and_deterministic_hashes() {
-        let md = "# Draw Tools\nIntro text.\n\n## Polyline\nUse PLINE to draw continuous segments.\n";
+        let md =
+            "# Draw Tools\nIntro text.\n\n## Polyline\nUse PLINE to draw continuous segments.\n";
         let chunks = chunk_text_with_sections("manual.md", None, md, 1200, 120, 0);
         let again = chunk_text_with_sections("manual.md", None, md, 1200, 120, 0);
 

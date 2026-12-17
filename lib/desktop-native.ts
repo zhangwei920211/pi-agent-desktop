@@ -30,7 +30,7 @@ function asPathArray(selection: string | string[] | null): string[] {
 
 let desktopApiTokenPromise: Promise<string> | null = null;
 
-async function getDesktopApiToken(): Promise<string> {
+export async function getDesktopApiToken(): Promise<string> {
   if (!isTauriDesktop()) {
     throw new Error("Desktop filesystem authorization is only available in the desktop app.");
   }
@@ -51,7 +51,13 @@ async function getDesktopApiToken(): Promise<string> {
   return desktopApiTokenPromise;
 }
 
-async function desktopApiHeaders(initial?: HeadersInit): Promise<Headers> {
+/** Returns the per-process desktop API token inside Tauri, or null in browser preview. */
+export async function getDesktopApiTokenNative(): Promise<string | null> {
+  if (!isTauriDesktop()) return null;
+  return getDesktopApiToken();
+}
+
+export async function desktopApiHeaders(initial?: HeadersInit): Promise<Headers> {
   const headers = new Headers(initial);
   headers.set(DESKTOP_API_TOKEN_HEADER, await getDesktopApiToken());
   return headers;
@@ -103,6 +109,16 @@ async function readResponseBytesWithinLimit(
     offset += chunk.byteLength;
   }
   return bytes;
+}
+
+/** Confirm the exact local operation. Credentials never enter the dialog. */
+export async function approveHoneyOperation(description: string): Promise<boolean> {
+  if (!isTauriDesktop()) return false;
+  const { ask } = await import("@tauri-apps/plugin-dialog");
+  const { getLocalePlugin } = await import("./i18n/registry");
+  const messages = getLocalePlugin(document.documentElement.lang)?.messages ?? getLocalePlugin("en")?.messages;
+  if (!messages) return false;
+  return ask(description, { title: messages["honey.workspace.approveOperation"], kind: "warning" });
 }
 
 /** Native folder-selection dialog (desktop shell only). Resolves null when cancelled. */
@@ -480,6 +496,16 @@ export async function readClipboardImageFileNative(): Promise<File | null> {
     // Clipboard has no image or read failed — not an error worth surfacing.
     return null;
   }
+}
+
+/** Subscribe to a Tauri desktop event; returns a no-op unlisten callback in web mode. */
+export async function listenDesktopEventNative<T>(
+  eventName: string,
+  handler: (payload: T) => void,
+): Promise<() => void> {
+  if (!isTauriDesktop()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<T>(eventName, (event) => handler(event.payload));
 }
 
 export { isTauriDesktop };

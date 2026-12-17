@@ -104,6 +104,91 @@ description = "Allows consent-gated discovery of installed Windows applications.
 commands.allow = ["honey_scan_installed_software"]
 
 [[permission]]
+identifier = "allow-honey-enqueue-onboarding-software"
+description = "Allows the main window to enqueue a confirmed software selection."
+commands.allow = ["honey_enqueue_onboarding_software"]
+
+[[permission]]
+identifier = "allow-honey-get-onboarding-state"
+description = "Allows the main window to read the onboarding queue."
+commands.allow = ["honey_get_onboarding_state"]
+
+[[permission]]
+identifier = "allow-honey-advance-or-pause-onboarding"
+description = "Allows the main window to control a single onboarding task."
+commands.allow = ["honey_advance_or_pause_onboarding"]
+
+[[permission]]
+identifier = "allow-honey-run-builtin-interface-probes"
+description = "Discover static interfaces without executing the target."
+commands.allow = ["honey_run_builtin_interface_probes"]
+
+[[permission]]
+identifier = "allow-honey-submit-live-probe-draft"
+description = "Prepare a task-bound read-only probe for human review."
+commands.allow = ["honey_submit_live_probe_draft"]
+
+[[permission]]
+identifier = "allow-honey-execute-approved-live-probe"
+description = "Approve and run one unchanged read-only query."
+commands.allow = ["honey_execute_approved_live_probe"]
+
+[[permission]]
+identifier = "allow-honey-decide-interface-adoption"
+description = "Record the operator's adoption decision for a probe."
+commands.allow = ["honey_decide_interface_adoption"]
+
+[[permission]]
+identifier = "allow-honey-register-community-script"
+description = "Snapshot and statically audit community source."
+commands.allow = ["honey_register_community_script"]
+
+[[permission]]
+identifier = "allow-honey-decide-community-script-adoption"
+description = "Record script adoption and optional separate hash pin authorization."
+commands.allow = ["honey_decide_community_script_adoption"]
+
+[[permission]]
+identifier = "allow-honey-confirm-launch-instruction"
+description = "Confirm manual launch instructions independently of probe approval."
+commands.allow = ["honey_confirm_launch_instruction"]
+
+[[permission]]
+identifier = "allow-honey-preregister-window-regions"
+description = "Capture a temporary proposal for a confirmed window."
+commands.allow = ["honey_preregister_window_regions"]
+
+[[permission]]
+identifier = "allow-honey-save-calibrated-regions"
+description = "Commit reviewed regions and their baseline and crop checksums."
+commands.allow = ["honey_save_calibrated_regions"]
+
+[[permission]]
+identifier = "allow-honey-list-window-structures"
+description = "Read calibrated windows belonging to one software account."
+commands.allow = ["honey_list_window_structures"]
+
+[[permission]]
+identifier = "allow-honey-clear-software-bundle"
+description = "Allows the main window to clear a confirmed software bundle."
+commands.allow = ["honey_clear_software_bundle"]
+
+[[permission]]
+identifier = "allow-honey-export-software-bundle"
+description = "Allows the main window to export a software bundle."
+commands.allow = ["honey_export_software_bundle"]
+
+[[permission]]
+identifier = "allow-honey-start-cross-scan"
+description = "Allows the main window to start authorized software discovery."
+commands.allow = ["honey_start_cross_scan"]
+
+[[permission]]
+identifier = "allow-honey-cancel-cross-scan"
+description = "Allows the main window to cancel software discovery."
+commands.allow = ["honey_cancel_cross_scan"]
+
+[[permission]]
 identifier = "allow-honey-register-software"
 description = "Allows registering target software versions into Honey's fixed asset registry."
 commands.allow = ["honey_register_software"]
@@ -169,6 +254,11 @@ description = "Allows querying the active hardware-bound window region lock."
 commands.allow = ["honey_get_active_region_lock"]
 
 [[permission]]
+identifier = "allow-honey-capture-region-snapshot"
+description = "Allows refreshing the cropped PNG snapshot for the active region lock."
+commands.allow = ["honey_capture_region_snapshot"]
+
+[[permission]]
 identifier = "allow-honey-inspect-region-uia"
 description = "Allows inspecting clickable UIA controls contained inside the active region lock."
 commands.allow = ["honey_inspect_region_uia"]
@@ -214,9 +304,39 @@ description = "Allows running a solidified workflow deterministically via Rust a
 commands.allow = ["honey_replay_workflow"]
 
 [[permission]]
+identifier = "allow-honey-resume-replay"
+description = "Allows resuming a paused workflow replay run with Confirm, Skip, or RetryFromStep."
+commands.allow = ["honey_resume_replay"]
+
+[[permission]]
+identifier = "allow-honey-rebind-workflow-region"
+description = "Allows rebinding a workflow region lock to a newly confirmed active lock."
+commands.allow = ["honey_rebind_workflow_region"]
+
+[[permission]]
+identifier = "allow-honey-replay-status"
+description = "Allows reading replay status by run ID."
+commands.allow = ["honey_replay_status"]
+
+[[permission]]
+identifier = "allow-honey-get-replay-run"
+description = "Allows querying full replay run details, evidence, and step journal by run ID."
+commands.allow = ["honey_get_replay_run"]
+
+[[permission]]
 identifier = "allow-honey-cancel-replay"
 description = "Allows cancelling an active workflow replay run and unlocking the target region cleanly."
 commands.allow = ["honey_cancel_replay"]
+
+[[permission]]
+identifier = "allow-honey-reset-circuit"
+description = "Allows manually resetting the per-target Honey circuit breaker."
+commands.allow = ["honey_reset_circuit"]
+
+[[permission]]
+identifier = "allow-honey-list-audit-events"
+description = "Allows reading append-only Honey audit events."
+commands.allow = ["honey_list_audit_events"]
 
 [[permission]]
 identifier = "allow-honey-list-software"
@@ -227,3 +347,123 @@ commands.allow = ["honey_list_software"]
 identifier = "allow-honey-complete-software-init"
 description = "Allows marking a software asset ready after practiceDir is configured."
 commands.allow = ["honey_complete_software_init"]
+
+[[permission]]
+identifier = "allow-honey-crawl-software-uia"
+description = "Allows crawling live UIA controls inside the locked target window and persisting capability nodes."
+commands.allow = ["honey_crawl_software_uia"]
+
+[[permission]]
+identifier = "allow-honey-confirm-logical-region-selection"
+description = "Allows converting CSS/logical picker coordinates at the Rust DPI boundary and locking the underlying window."
+commands.allow = ["honey_confirm_logical_region_selection"]
+
+[[permission]]
+identifier = "allow-honey-close-region-picker"
+description = "Allows dismissing the Region Picker overlay without clearing the active region lock."
+commands.allow = ["honey_close_region_picker"]
+
+[[permission]]
+identifier = "allow-honey-issue-impulse-consent-token"
+description = "Allows issuing a short-lived single-use consent grant for lockless Impulse Mode execution."
+commands.allow = ["honey_issue_impulse_consent_token"]
+
+[[permission]]
+identifier = "allow-honey-read-capture-preview"
+description = "Allows reading a captures-jailed PNG screenshot as a data URL for UI preview."
+commands.allow = ["honey_read_capture_preview"]
+
+[[permission]]
+identifier = "allow-honey-add-workflow-step"
+description = "Allows inserting a workflow step, normalizing step indices, and incrementing workflow revision."
+commands.allow = ["honey_add_workflow_step"]
+
+[[permission]]
+identifier = "allow-honey-delete-workflow-step"
+description = "Allows deleting a workflow step, re-numbering remaining steps, and incrementing workflow revision."
+commands.allow = ["honey_delete_workflow_step"]
+
+[[permission]]
+identifier = "allow-honey-reorder-workflow-steps"
+description = "Allows reordering all workflow steps with an exact bijection of step IDs."
+commands.allow = ["honey_reorder_workflow_steps"]
+
+[[permission]]
+identifier = "allow-honey-list-engines"
+description = "Allows honey list engines."
+commands.allow = ["honey_list_engines"]
+
+[[permission]]
+identifier = "allow-honey-check-engine-health"
+description = "Allows honey check engine health."
+commands.allow = ["honey_check_engine_health"]
+
+[[permission]]
+identifier = "allow-honey-get-routing-settings"
+description = "Allows honey get routing settings."
+commands.allow = ["honey_get_routing_settings"]
+
+[[permission]]
+identifier = "allow-honey-update-routing-settings"
+description = "Allows honey update routing settings."
+commands.allow = ["honey_update_routing_settings"]
+
+[[permission]]
+identifier = "allow-honey-explain-route"
+description = "Allows honey explain route."
+commands.allow = ["honey_explain_route"]
+
+[[permission]]
+identifier = "allow-honey-get-input-status"
+description = "Allows honey get input status."
+commands.allow = ["honey_get_input_status"]
+
+[[permission]]
+identifier = "allow-honey-emergency-stop"
+description = "Allows honey emergency stop."
+commands.allow = ["honey_emergency_stop"]
+
+[[permission]]
+identifier = "allow-honey-resume-input"
+description = "Allows honey resume input."
+commands.allow = ["honey_resume_input"]
+
+[[permission]]
+identifier = "allow-honey-picker-ready"
+description = "Allows honey picker ready."
+commands.allow = ["honey_picker_ready"]
+
+[[permission]]
+identifier = "allow-honey-traverse-and-index-tree"
+description = "Allows honey traverse and index tree."
+commands.allow = ["honey_traverse_and_index_tree"]
+
+[[permission]]
+identifier = "allow-honey-solidify-capability-script"
+description = "Allows honey solidify capability script."
+commands.allow = ["honey_solidify_capability_script"]
+
+[[permission]]
+identifier = "allow-honey-list-capability-scripts"
+description = "Allows honey list capability scripts."
+commands.allow = ["honey_list_capability_scripts"]
+
+[[permission]]
+identifier = "allow-honey-dispatch-capability-script"
+description = "Allows honey dispatch capability script."
+commands.allow = ["honey_dispatch_capability_script"]
+
+[[permission]]
+identifier = "allow-honey-get-capability-ledger"
+description = "Allows honey get capability ledger."
+commands.allow = ["honey_get_capability_ledger"]
+
+[[permission]]
+identifier = "allow-honey-annotate-ledger-entry"
+description = "Allows honey annotate ledger entry."
+commands.allow = ["honey_annotate_ledger_entry"]
+
+[[permission]]
+identifier = "allow-honey-export-capability-ledger"
+description = "Allows honey export capability ledger."
+commands.allow = ["honey_export_capability_ledger"]

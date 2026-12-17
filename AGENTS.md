@@ -8,6 +8,11 @@ npm run dev   # port 30141
 
 Typecheck: `node_modules/.bin/tsc --noEmit` · Lint: `npm run lint`
 
+**New to this repo?** Read [docs/PROJECT-OVERVIEW.md](docs/PROJECT-OVERVIEW.md) first
+(what this fork is, directory map, Honey subsystem, traps). Code-style rules and the
+current violations ledger live in [docs/CODE-STANDARDS.md](docs/CODE-STANDARDS.md);
+new UI strings still need `en` / `zh-CN` / `zh-TW` (see below).
+
 **Never run `next build` during dev**: it pollutes `.next/` and breaks `npm run dev`.
 
 ---
@@ -50,6 +55,7 @@ Typecheck: `node_modules/.bin/tsc --noEmit` · Lint: `npm run lint`
   test process; trust fixtures must not inherit the user's ancestor skills. Await
   session shutdown before deleting MCP working directories. Real PTY integration
   runs in a child process; fake-clock tests use a controlled PTY.
+- **Plain `cargo build` defaults to `custom-protocol` (packaged mode).** `src-tauri/Cargo.toml` sets `default = ["custom-protocol"]`, so running `cargo build` without `--no-default-features` spawns `src-tauri/target/debug/resources/server/desktop-server.cjs` (potentially serving a stale static UI). To load the live Next dev server (`http://127.0.0.1:30141`), use `npm run desktop:dev` or `cargo build --manifest-path src-tauri/Cargo.toml --no-default-features`. Do not remove `custom-protocol` from default features.
 - **`next dev` rewrites `AGENTS.md`**: it appends a "This is NOT the Next.js you know" block
   to this file on every start. Preserve the project and user instructions here; review generated
   additions separately and never reset the entire file to discard development output.
@@ -320,7 +326,7 @@ changes to shared choices also run `node e2e/option-controls.mjs`.
 
 <!-- BEGIN:nextjs-agent-rules -->
 
-# This is NOT the Next.js you know
+## This is NOT the Next.js you know
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 

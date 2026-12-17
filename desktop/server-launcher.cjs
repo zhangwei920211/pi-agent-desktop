@@ -26,9 +26,10 @@ for (const stream of [process.stdout, process.stderr]) {
   };
 }
 
-// Honey Route 1 isolation guard: refuse to boot into the user's legacy `~/.pi`
-// directory or (when Honey isolation mode / production is active) without an
-// explicit isolated `PI_CODING_AGENT_DIR`.
+// Honey Route 1 isolation guard (keep in sync with `src-tauri/src/lib.rs`
+// `is_inside_legacy_pi_dir` and `scripts/desktop-dev.mjs`): refuse to boot into
+// the user's legacy `~/.pi` directory or (when Honey isolation mode / production
+// is active) without an explicit isolated `PI_CODING_AGENT_DIR`.
 {
   const rawAgentDir = String(process.env.PI_CODING_AGENT_DIR ?? "").trim();
   const requireIsolatedAgentDir =

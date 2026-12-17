@@ -28,6 +28,7 @@ jobs:
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin --bundles dmg
             mac_arch: arm64
+            node_version: 22
           # Intel Macs: cross-compiled on the Apple Silicon runner (the only
           # one with the macOS 26 SDK). The bundled server runs the Node that
           # built it (prepare-desktop copies process.execPath), so this job
@@ -38,6 +39,7 @@ jobs:
             args: --target x86_64-apple-darwin --bundles dmg
             node_arch: x64
             mac_arch: x86_64
+            node_version: 22
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             args: --target x86_64-unknown-linux-gnu --bundles deb
@@ -54,7 +56,8 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22
+          # Keep macOS 11 compatibility: Honey staging remains blocked on Mac pending a support decision.
+          node-version: ${{ matrix.node_version || '24' }}
           architecture: ${{ matrix.node_arch }}
           cache: npm
 
@@ -93,6 +96,10 @@ jobs:
         run: |
           base="$(node -p "require('./src-tauri/pi-agent-desktop-package.json').version")"
           echo "value=${base}-${{ inputs.label }}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare uv for offline Windows engine bundle
+        if: runner.os == 'Windows'
+        run: 'python -m pip install --only-binary=:all: uv==0.13.7'
 
       - name: Prepare packaged Next.js server
         run: npm run desktop:prepare

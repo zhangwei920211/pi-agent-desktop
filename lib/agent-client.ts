@@ -29,6 +29,13 @@ export function isPromptRejectedError(error: unknown): error is AgentCommandErro
     && error.accepted === false;
 }
 
+/** The Pi SDK surfaces this preflight error through the prompt rejection envelope. */
+export function isMissingModelCredentialsError(error: unknown): boolean {
+  return error instanceof AgentCommandError
+    && isPromptRejectedError(error)
+    && /^No API key found for the selected model\.(?:\s|$)/i.test(error.message.trimStart());
+}
+
 /**
  * GET /api/agent/[id] without the system prompt, for status reads: the usage read after each
  * reply and on every stream connect, the settle and reconcile polls. None of them shows the

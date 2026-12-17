@@ -15,6 +15,9 @@ const eslintConfig = [
       "demo/**",
       // Generated, minified library bundles (scripts/build-preview-runtime.mjs).
       "public/preview-runtime/**",
+      // Untracked local agent scratch output (logs, receipts, prototypes).
+      ".scratch/**",
+      ".workbuddy/**",
     ],
   },
   ...coreWebVitals,

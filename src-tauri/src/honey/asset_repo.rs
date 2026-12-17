@@ -12,9 +12,7 @@ use crate::honey::hybrid_search::{
 };
 
 /// Document acquisition provenance tier recorded on a registered software asset.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DocSourceTier {
     Local,
@@ -47,9 +45,7 @@ impl DocSourceTier {
 }
 
 /// Initialization lifecycle stage gating access to Honey's 3 execution modes.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum InitStatus {
     Discovered,
@@ -74,15 +70,15 @@ impl InitStatus {
             "docs_ready" => Ok(Self::DocsReady),
             "indexed" => Ok(Self::Indexed),
             "ready" => Ok(Self::Ready),
-            other => Err(HoneyError::Database(format!("unknown init_status `{other}`"))),
+            other => Err(HoneyError::Database(format!(
+                "unknown init_status `{other}`"
+            ))),
         }
     }
 }
 
 /// Hierarchy level inside a software capability tree (`software_assets -> capability_nodes`).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeKind {
     RibbonTab,
@@ -122,9 +118,7 @@ impl NodeKind {
 }
 
 /// Knowledge provenance of a registered capability node.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum CapabilitySourceKind {
     Uia,
@@ -146,7 +140,9 @@ impl CapabilitySourceKind {
             "uia" => Ok(Self::Uia),
             "doc" => Ok(Self::Doc),
             "merged" => Ok(Self::Merged),
-            other => Err(HoneyError::Database(format!("unknown source_kind `{other}`"))),
+            other => Err(HoneyError::Database(format!(
+                "unknown source_kind `{other}`"
+            ))),
         }
     }
 }
@@ -270,6 +266,16 @@ impl AssetRepo {
     pub fn register_software(&self, input: RegisterSoftwareInput) -> HoneyResult<SoftwareAsset> {
         let display_name = input.display_name.trim().to_owned();
         let version = input.version.trim().to_owned();
+        let install_dir = input
+            .install_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty());
+        let executable_path = input
+            .executable_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|exe| !exe.is_empty());
         if display_name.is_empty() || version.is_empty() {
             return Err(HoneyError::InvalidInput(
                 "displayName and version must not be blank".to_owned(),
@@ -280,16 +286,25 @@ impl AssetRepo {
         let tier = input.doc_source_tier.unwrap_or(DocSourceTier::Local);
 
         self.db.with_conn_sync(|conn| {
-            let existing_id: Option<String> = conn
+            let existing = conn
                 .query_row(
-                    "SELECT id FROM software_assets WHERE display_name = ?1 AND version = ?2",
+                    "SELECT id, install_dir, executable_path FROM software_assets WHERE display_name = ?1 AND version = ?2",
                     rusqlite::params![display_name, version],
-                    |row| row.get(0),
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?)),
                 )
                 .optional()?;
 
-            let id = match existing_id {
-                Some(id) => {
+            let id = match existing {
+                Some((id, dir, exe)) => {
+                    use super::software_scan::install_key;
+                    if let (Some(old), Some(new)) = (
+                        install_key(dir.as_deref(), exe.as_deref()),
+                        install_key(install_dir, executable_path),
+                    ) {
+                        if old != new {
+                            return Err(HoneyError::InvalidInput("different installation path: choose a distinct display name".into()));
+                        }
+                    }
                     conn.execute(
                         "UPDATE software_assets
                          SET publisher = COALESCE(?1, publisher),
@@ -301,8 +316,8 @@ impl AssetRepo {
                          WHERE id = ?7",
                         rusqlite::params![
                             input.publisher,
-                            input.install_dir,
-                            input.executable_path,
+                            install_dir,
+                            executable_path,
                             tier.as_str(),
                             input.doc_source_ref,
                             now_str,
@@ -324,8 +339,8 @@ impl AssetRepo {
                             display_name,
                             version,
                             input.publisher,
-                            input.install_dir,
-                            input.executable_path,
+                            install_dir,
+                            executable_path,
                             tier.as_str(),
                             input.doc_source_ref,
                             InitStatus::Discovered.as_str(),
@@ -365,7 +380,11 @@ impl AssetRepo {
     }
 
     /// Validates and persists the user-authorized `可实操目录` (`practice_dir`).
-    pub fn set_practice_dir(&self, software_id: &str, dir_path: &str) -> HoneyResult<SoftwareAsset> {
+    pub fn set_practice_dir(
+        &self,
+        software_id: &str,
+        dir_path: &str,
+    ) -> HoneyResult<SoftwareAsset> {
         let trimmed = dir_path.trim();
         if trimmed.is_empty() {
             return Err(HoneyError::InvalidInput(
@@ -401,7 +420,11 @@ impl AssetRepo {
     }
 
     /// Updates `init_status` for an existing registered software asset.
-    pub fn set_init_status(&self, software_id: &str, status: InitStatus) -> HoneyResult<SoftwareAsset> {
+    pub fn set_init_status(
+        &self,
+        software_id: &str,
+        status: InitStatus,
+    ) -> HoneyResult<SoftwareAsset> {
         let now_str = self.clock.now_unix_ms().to_string();
         self.db.with_conn_sync(|conn| {
             let changed = conn.execute(
@@ -419,36 +442,9 @@ impl AssetRepo {
 
     /// Deletes one software version and cascade-cleans its chunks, vectors, FTS entries, and nodes.
     pub fn delete_software(&self, software_id: &str) -> HoneyResult<()> {
-        let mut conn_result = Ok(());
-        self.db.with_conn_sync(|conn| {
-            let tx = conn.unchecked_transaction()?;
-            tx.execute(
-                "DELETE FROM doc_chunks_vec WHERE software_id = ?1",
-                [software_id],
-            )?;
-            tx.execute(
-                "DELETE FROM doc_chunks_fts WHERE software_id = ?1",
-                [software_id],
-            )?;
-            tx.execute(
-                "DELETE FROM capability_nodes_vec WHERE software_id = ?1",
-                [software_id],
-            )?;
-            tx.execute(
-                "DELETE FROM capability_nodes_fts WHERE software_id = ?1",
-                [software_id],
-            )?;
-            let deleted = tx.execute("DELETE FROM software_assets WHERE id = ?1", [software_id])?;
-            if deleted == 0 {
-                conn_result = Err(HoneyError::InvalidInput(format!(
-                    "software asset `{software_id}` not found"
-                )));
-                return Ok(());
-            }
-            tx.commit()?;
-            Ok(())
-        })?;
-        conn_result
+        let base = self.db.db_path().and_then(std::path::Path::parent);
+        self.db
+            .with_conn_sync(|conn| super::software_bundle::clear(conn, base, software_id))
     }
 
     /// Transactionally upserts a capability hierarchy (topologically ordered) and syncs FTS5 + `vec0` indices.
@@ -645,7 +641,10 @@ impl AssetRepo {
         }
 
         let parent_filter = parent_id.map(|p| p.trim().to_owned());
-        let query_trimmed = query.map(str::trim).filter(|q| !q.is_empty()).map(str::to_owned);
+        let query_trimmed = query
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .map(str::to_owned);
         let limit = usize::try_from(top_k).unwrap_or(20).clamp(1, 200);
 
         let Some(query_text) = query_trimmed else {
@@ -679,7 +678,9 @@ impl AssetRepo {
         let embed_q = query_text.clone();
         let query_vec = tokio::task::spawn_blocking(move || embedder.embed_query(&embed_q))
             .await
-            .map_err(|err| HoneyError::Internal(format!("capability query embed failed: {err}")))??;
+            .map_err(|err| {
+                HoneyError::Internal(format!("capability query embed failed: {err}"))
+            })??;
         let query_blob = f32_slice_to_le_bytes(&query_vec);
         let candidate_limit = i64::try_from((limit * 4).clamp(20, 120)).unwrap_or(60);
         let fts_expr = sanitize_fts5_query(&query_text);
@@ -696,8 +697,8 @@ impl AssetRepo {
                          ORDER BY bm25(capability_nodes_fts) ASC
                          LIMIT ?3",
                     )?;
-                    let rows =
-                        stmt.query_map(rusqlite::params![expr, sid, candidate_limit], |row| {
+                    let rows = stmt
+                        .query_map(rusqlite::params![expr, sid, candidate_limit], |row| {
                             row.get::<_, String>(0)
                         })?;
                     for (idx, row) in rows.enumerate() {
@@ -713,10 +714,10 @@ impl AssetRepo {
                      WHERE software_id = ?1 AND embedding MATCH ?2 AND k = ?3
                      ORDER BY distance ASC",
                 )?;
-                let vec_rows = vec_stmt.query_map(
-                    rusqlite::params![sid, query_blob, candidate_limit],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)),
-                )?;
+                let vec_rows = vec_stmt
+                    .query_map(rusqlite::params![sid, query_blob, candidate_limit], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+                    })?;
 
                 let mut vec_ids = Vec::new();
                 let mut vec_rank_map = HashMap::new();
@@ -913,7 +914,8 @@ fn topological_order_nodes(
         ));
     }
 
-    let mut slots: Vec<Option<(String, CapabilityNodeInput)>> = prepared.into_iter().map(Some).collect();
+    let mut slots: Vec<Option<(String, CapabilityNodeInput)>> =
+        prepared.into_iter().map(Some).collect();
     let mut ordered = Vec::with_capacity(n);
     for idx in order {
         if let Some(entry) = slots.get_mut(idx).and_then(Option::take) {
@@ -942,7 +944,10 @@ fn list_capability_nodes(
                  ORDER BY sort_order ASC, name ASC
                  LIMIT ?2",
             )?;
-            let rows = stmt.query_map(rusqlite::params![software_id, limit_i64], map_capability_node_row)?;
+            let rows = stmt.query_map(
+                rusqlite::params![software_id, limit_i64],
+                map_capability_node_row,
+            )?;
             for row in rows {
                 nodes.push(row?);
             }
@@ -957,7 +962,10 @@ fn list_capability_nodes(
                  ORDER BY sort_order ASC, name ASC
                  LIMIT ?2",
             )?;
-            let rows = stmt.query_map(rusqlite::params![software_id, limit_i64], map_capability_node_row)?;
+            let rows = stmt.query_map(
+                rusqlite::params![software_id, limit_i64],
+                map_capability_node_row,
+            )?;
             for row in rows {
                 nodes.push(row?);
             }
@@ -1062,18 +1070,10 @@ fn map_software_asset_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SoftwareA
     let tier_raw: String = row.get(7)?;
     let status_raw: String = row.get(9)?;
     let tier = DocSourceTier::parse(&tier_raw).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(
-            7,
-            rusqlite::types::Type::Text,
-            Box::new(err),
-        )
+        rusqlite::Error::FromSqlConversionFailure(7, rusqlite::types::Type::Text, Box::new(err))
     })?;
     let init_status = InitStatus::parse(&status_raw).map_err(|err| {
-        rusqlite::Error::FromSqlConversionFailure(
-            9,
-            rusqlite::types::Type::Text,
-            Box::new(err),
-        )
+        rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(err))
     })?;
 
     Ok(SoftwareAsset {
@@ -1196,7 +1196,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn upserts_4_level_tree_queries_hybrid_reports_coverage_and_isolates_versions_on_delete() {
+    async fn upserts_4_level_tree_queries_hybrid_reports_coverage_and_isolates_versions_on_delete()
+    {
         use crate::honey::embedder::DeterministicMockEmbedder;
         use crate::honey::hybrid_search::{ingest_local_docs, search_doc_chunks};
 
@@ -1330,7 +1331,8 @@ mod tests {
         let doc20 = dir.path().join("2020.md");
         let doc24 = dir.path().join("2024.md");
         std::fs::write(&doc20, "# Legacy\nLINE draws straight segments.\n").expect("write doc20");
-        std::fs::write(&doc24, "# Polyline\nPLINE draws connected segments.\n").expect("write doc24");
+        std::fs::write(&doc24, "# Polyline\nPLINE draws connected segments.\n")
+            .expect("write doc24");
         ingest_local_docs(
             &db,
             Arc::clone(&embedder),
@@ -1410,7 +1412,13 @@ mod tests {
         assert_eq!(after_2020, 0);
 
         let retained_cap = repo
-            .query_capabilities(Arc::clone(&embedder), &cad2024.id, Some("Polyline"), None, 5)
+            .query_capabilities(
+                Arc::clone(&embedder),
+                &cad2024.id,
+                Some("Polyline"),
+                None,
+                5,
+            )
             .await
             .expect("query 2024 capability after 2020 delete");
         assert!(!retained_cap.is_empty());

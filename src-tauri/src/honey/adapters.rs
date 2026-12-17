@@ -5,9 +5,7 @@ use std::sync::{Arc, Mutex};
 use crate::honey::error::{HoneyError, HoneyResult};
 
 /// Enforced execution boundary classification from SPEC-M0 / capability-map.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum HarnessTier {
     FixedRustOnly,
@@ -16,9 +14,7 @@ pub enum HarnessTier {
 }
 
 /// Supported Tier-2 adapter classes configured in `adapters.toml`.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum AdapterKind {
     ScraperAdapter,
@@ -112,7 +108,7 @@ pub fn default_adapters() -> Vec<AdapterConfig> {
             id: "ego-browser".to_owned(),
             kind: AdapterKind::BrowserAdapter,
             enabled: true,
-            executable: "ego".to_owned(),
+            executable: "ego-browser".to_owned(),
             args: vec![],
             env: BTreeMap::new(),
             require_user_audit: false,
@@ -133,10 +129,27 @@ pub fn default_adapters() -> Vec<AdapterConfig> {
             kind: AdapterKind::EcosystemBridge,
             enabled: false,
             executable: "cscript".to_owned(),
-            args: vec!["//Nologo".to_owned()],
+            args: vec![
+                "//Nologo".to_owned(),
+                "resources/com/autocad-com-bridge.js".to_owned(),
+            ],
             env: BTreeMap::new(),
             require_user_audit: true,
-            notes: "Whitelist-only COM/AutoLISP bridge subject to Single-Writer lock and audit"
+            notes: "Whitelist-only AutoCAD COM bridge subject to Single-Writer lock and audit"
+                .to_owned(),
+        },
+        AdapterConfig {
+            id: "office-com".to_owned(),
+            kind: AdapterKind::EcosystemBridge,
+            enabled: false,
+            executable: "cscript".to_owned(),
+            args: vec![
+                "//Nologo".to_owned(),
+                "resources/com/office-com-bridge.js".to_owned(),
+            ],
+            env: BTreeMap::new(),
+            require_user_audit: true,
+            notes: "Whitelist-only Office (Excel/Word) COM bridge subject to Single-Writer lock and audit"
                 .to_owned(),
         },
     ]
@@ -231,21 +244,22 @@ impl AdapterRegistry {
 
     /// Returns the full persisted adapter configuration and Tier-1 locked domains.
     pub fn list_adapters(&self) -> HoneyResult<AdaptersPolicySummary> {
-        let _guard = self
-            .lock
-            .lock()
-            .map_err(|err| HoneyError::Internal(format!("adapter registry mutex poisoned: {err}")))?;
+        let _guard = self.lock.lock().map_err(|err| {
+            HoneyError::Internal(format!("adapter registry mutex poisoned: {err}"))
+        })?;
         let file = read_adapters_file(&self.config_path)?;
         Ok(to_summary(&self.config_path, file))
     }
 
     /// Validates guard rules and atomically updates or inserts an adapter entry.
-    pub fn update_adapter_config(&self, config: AdapterConfig) -> HoneyResult<AdaptersPolicySummary> {
+    pub fn update_adapter_config(
+        &self,
+        config: AdapterConfig,
+    ) -> HoneyResult<AdaptersPolicySummary> {
         validate_adapter_config(&config)?;
-        let _guard = self
-            .lock
-            .lock()
-            .map_err(|err| HoneyError::Internal(format!("adapter registry mutex poisoned: {err}")))?;
+        let _guard = self.lock.lock().map_err(|err| {
+            HoneyError::Internal(format!("adapter registry mutex poisoned: {err}"))
+        })?;
 
         let mut file = read_adapters_file(&self.config_path)?;
         if let Some(existing) = file.adapters.iter_mut().find(|entry| entry.id == config.id) {
@@ -386,15 +400,44 @@ mod tests {
             Err(err) => panic!("list_adapters failed: {err}"),
         };
         assert!(initial.adapters.iter().any(|a| a.id == "scrapling-default"));
+        let autocad = initial
+            .adapters
+            .iter()
+            .find(|a| a.id == "autocad-com")
+            .expect("missing autocad-com default adapter");
+        assert_eq!(autocad.kind, AdapterKind::EcosystemBridge);
+        assert!(!autocad.enabled);
+        assert!(autocad.require_user_audit);
+        assert_eq!(autocad.executable, "cscript");
+        assert_eq!(
+            autocad.args,
+            vec![
+                "//Nologo".to_owned(),
+                "resources/com/autocad-com-bridge.js".to_owned()
+            ]
+        );
+
+        let office = initial
+            .adapters
+            .iter()
+            .find(|a| a.id == "office-com")
+            .expect("missing office-com default adapter");
+        assert_eq!(office.kind, AdapterKind::EcosystemBridge);
+        assert!(!office.enabled);
+        assert!(office.require_user_audit);
+        assert_eq!(office.executable, "cscript");
+        assert_eq!(
+            office.args,
+            vec![
+                "//Nologo".to_owned(),
+                "resources/com/office-com-bridge.js".to_owned()
+            ]
+        );
         assert!(initial
             .tier1_fixed_domains
             .contains(&"solidified_workflow_replay".to_owned()));
 
-        let mut updated = match initial
-            .adapters
-            .into_iter()
-            .find(|a| a.id == "pi-mcp-host")
-        {
+        let mut updated = match initial.adapters.into_iter().find(|a| a.id == "pi-mcp-host") {
             Some(entry) => entry,
             None => panic!("missing pi-mcp-host default adapter"),
         };

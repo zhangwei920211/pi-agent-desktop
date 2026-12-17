@@ -1,14 +1,12 @@
 "use client";
 
-import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, type ComponentType } from "react";
 import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
-import dynamic from "next/dynamic";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useNativeAppMenu } from "@/hooks/useNativeAppMenu";
 import { selectProjectDirectoryNative } from "./ProjectPicker";
 import { SessionSidebar } from "./SessionSidebar";
-import { ChatWindow } from "./ChatWindow";
 import { AppNoticeShelf } from "./AppNoticeShelf";
 import { appNotify, updateAppNotice } from "@/lib/notification-store";
 import { useMenuPlacement } from "@/hooks/useMenuPlacement";
@@ -17,21 +15,66 @@ import { useScheduledRunNotifications } from "@/hooks/useScheduledRunNotificatio
 import type { ChatScrollPosition } from "@/lib/chat-scroll-position";
 import { clearDraft } from "@/lib/draft-store";
 import { movePanelTab, orderPanelTabs } from "@/lib/panel-tab-order";
+import { buildDebugTimeline, sanitizeTrace } from "@/lib/task-trace";
 import { TabBar, type Tab } from "./TabBar";
 import { LazyTerminalPanel as TerminalPanel, preloadTerminalPanel } from "./LazyTerminalPanel";
 
 // Heavy, rarely-used surfaces are code-split out of the main bundle. The
 // config modals may never be opened at all; FileViewer drags in markdown +
 // syntax highlighting a second time and only matters once a file tab opens.
-const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer), { ssr: false });
-const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => m.FileExplorer), { ssr: false });
-const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => m.TasksView), { ssr: false });
-const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView), { ssr: false });
-const HoneyWorkspace = dynamic(() => import("./honey/HoneyWorkspace").then((m) => m.HoneyWorkspace), { ssr: false });
+function lazyClient<P extends object>(load: () => Promise<ComponentType<P>>): ComponentType<P> {
+  let resolved: ComponentType<P> | null = null;
+  let pending: Promise<ComponentType<P>> | null = null;
+  return function LazyClientComponent(props: P) {
+    const [Comp, setComp] = useState<ComponentType<P> | null>(() => resolved);
+    const [error, setError] = useState<unknown>(null);
+    useEffect(() => {
+      if (Comp) return;
+      let cancelled = false;
+      pending ??= load().then(
+        (c) => {
+          resolved = c;
+          return c;
+        },
+        (err: unknown) => {
+          pending = null;
+          throw err;
+        },
+      );
+      void pending.then(
+        (c) => {
+          if (!cancelled) setComp(() => c);
+        },
+        (err: unknown) => {
+          if (!cancelled) setError(err);
+        },
+      );
+      return () => {
+        cancelled = true;
+      };
+    }, [Comp]);
+    if (error) throw error;
+    return Comp ? <Comp {...props} /> : null;
+  };
+}
+
+const FileViewer = lazyClient(() => import("./FileViewer").then((m) => m.FileViewer));
+const FileExplorer = lazyClient(() => import("./FileExplorer").then((m) => m.FileExplorer));
+const TasksView = lazyClient(() => import("./tasks/TasksView").then((m) => m.TasksView));
+const ScheduledView = lazyClient(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView));
+const HoneyWorkspace = lazyClient(() => import("./honey/HoneyWorkspace").then((m) => m.HoneyWorkspace));
+const ChatWindow = lazyClient(() => import("./ChatWindow").then((m) => m.ChatWindow));
+const SettingsPanel = lazyClient(() => import("./SettingsPanel").then((m) => m.SettingsPanel));
+const ProjectTrustDialog = lazyClient(() => import("./ProjectTrustDialog").then((m) => m.ProjectTrustDialog));
+const ArtifactsView = lazyClient(() => import("./artifacts/ArtifactsView").then((m) => m.ArtifactsView));
+const ArtifactPanel = lazyClient(() => import("./ArtifactPanel").then((m) => m.ArtifactPanel));
+const SystemPromptPanel = lazyClient(() => import("./SystemPromptPanel").then((m) => m.SystemPromptPanel));
+const ToolDefinitionsPanel = lazyClient(() => import("./ToolDefinitionsPanel").then((m) => m.ToolDefinitionsPanel));
+const AgentSessionPanel = lazyClient(() => import("./AgentSessionPanel").then((m) => m.AgentSessionPanel));
+const SessionChatPanel = lazyClient(() => import("./SessionChatPanel").then((m) => m.SessionChatPanel));
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
-import { SettingsPanel } from "./SettingsPanel";
 import { keepDocumentTitle } from "@/lib/document-title";
-import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
+import type { ProjectTrustFailure } from "./ProjectTrustDialog";
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
 import { UpdateReminder } from "./UpdateReminder";
 import { StarPrompt } from "./StarPrompt";
@@ -61,14 +104,8 @@ import {
 import { useDesktopWorkspaceTabs } from "@/hooks/useDesktopWorkspaceTabs";
 import { useWorkspaceAvailability } from "@/hooks/useWorkspaceAvailability";
 import { WindowControls, useDesktopChrome, useReportDesktopReady, useWindowDrag } from "./desktop";
-import { SystemPromptPanel } from "./SystemPromptPanel";
-import { ToolDefinitionsPanel } from "./ToolDefinitionsPanel";
-import { AgentSessionPanel } from "./AgentSessionPanel";
-import { SessionChatPanel } from "./SessionChatPanel";
 import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "./terminal-tab-state";
 import { artifactPanelTab, artifactTabId, artifactTabsForSession, upsertArtifactTab, type ArtifactTab } from "./artifact-tabs";
-import { ArtifactPanel } from "./ArtifactPanel";
-import { ArtifactsView } from "./artifacts/ArtifactsView";
 import { setArtifactOpener, useArtifactTitles } from "@/lib/artifact-store";
 import { useAudio } from "@/hooks/useAudio";
 import { copyText } from "@/lib/clipboard";
@@ -79,7 +116,7 @@ import {
   showBrowserNotification,
 } from "@/lib/browser-notifications";
 import { setupPushSubscription } from "@/lib/push-client";
-import { withTabOpen } from "@/lib/initial-navigation";
+import { getInitialNavigation, withTabOpen } from "@/lib/initial-navigation";
 import { clearTabOpenSession, getTabOpen, setTabOpenNewSession, setTabOpenSession } from "@/lib/tab-session";
 import { mergeCatalogRow } from "./session-catalog-helpers";
 import { rekeyDraft } from "@/lib/draft-store";
@@ -122,10 +159,13 @@ import { getProjectDisplayName } from "@/lib/project-display";
 
 type SessionCopyField = "file" | "id" | "projectDir" | "gitBranch" | "gitWorktree";
 /** A page covering the chat area, named by `?view=`. */
-type WorkspaceView = "tasks" | "scheduled" | "artifacts" | null;
+type WorkspaceView = "honey" | "tasks" | "scheduled" | "artifacts" | null;
 
 function parseWorkspaceView(value: string | null | undefined): WorkspaceView {
-  return value === "tasks" || value === "scheduled" || value === "artifacts" ? value : null;
+  if (value === "honey" || value === "tasks" || value === "scheduled" || value === "artifacts") {
+    return value;
+  }
+  return null;
 }
 type AutoNameStatus =
   | { kind: "idle" }
@@ -149,12 +189,15 @@ function parkedNewSessionDraftKey(cwd: string): string {
 export function AppShell() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [desktopMode] = useState(() => isTauriDesktop());
-  const [honeyWorkspaceOpen, setHoneyWorkspaceOpen] = useState(false);
-  const [persistedWorkspace] = useState(() => (
-    desktopMode ? getPrefJson<PersistedWorkspace>(APP_PREF_KEYS.workspace) : null
-  ));
-  const [initialNavigation, setInitialNavigation] = useState(() => resolveInitialNavigation(searchParams, persistedWorkspace));
+  const [desktopMode, setDesktopMode] = useState(false);
+  const [honeyReplayNavigationLocked, setHoneyReplayNavigationLocked] = useState(false);
+  const honeyReplayNavigationLockedRef = useRef(false);
+  honeyReplayNavigationLockedRef.current = honeyReplayNavigationLocked;
+  useLayoutEffect(() => {
+    if (isTauriDesktop()) setDesktopMode(true);
+  }, []);
+  const [persistedWorkspace, setPersistedWorkspace] = useState<PersistedWorkspace | null>(null);
+  const [initialNavigation, setInitialNavigation] = useState(() => getInitialNavigation(searchParams));
   // Subscribed for its side effects only: this hook installs the shared theme
   // store's listener for the app's lifetime, so an "auto" preference keeps
   // following OS scheme changes and the resolved palette keeps being mirrored
@@ -210,7 +253,10 @@ export function AppShell() {
   }, []);
   // The Scheduled and Artifacts pages cover the chat area without unmounting
   // it, so the open session keeps its state. At most one is open (`?view=`).
-  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() => parseWorkspaceView(searchParams?.get("view")));
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() =>
+    parseWorkspaceView(searchParams?.get("view")),
+  );
+  const honeyOpen = workspaceView === "honey";
   const tasksOpen = workspaceView === "tasks";
   const scheduledOpen = workspaceView === "scheduled";
   const artifactsOpen = workspaceView === "artifacts";
@@ -897,15 +943,33 @@ export function AppShell() {
   }, [isChatWorkspaceActive, selectedChatSessionId]);
   // True once the initial ?session= URL param has been resolved (or confirmed absent)
   const [initialSessionRestored, setInitialSessionRestored] = useState<boolean>(() => !initialSessionId);
-  // sessionStorage is empty during SSR. Applying the tab's remembered session
-  // in the useState initializer made the first client tree differ from the
-  // server HTML (sidebar "select project" vs ""). Restore after mount instead.
+  // localStorage / sessionStorage are empty during SSR. Applying the desktop
+  // workspace or tab's remembered session in the useState initializer made the
+  // first client tree differ from the server HTML. Restore after mount instead.
+  const desktopWorkspaceRestoredRef = useRef(false);
   useLayoutEffect(() => {
-    const next = withTabOpen(initialNavigation, getTabOpen());
+    let base = initialNavigation;
+    if (!desktopWorkspaceRestoredRef.current && desktopMode) {
+      desktopWorkspaceRestoredRef.current = true;
+      // The server cannot detect Tauri. Apply the desktop default before paint
+      // while preserving explicit session and workspace links.
+      if (!searchParams?.get("session") && !searchParams?.get("cwd")) {
+        setWorkspaceView((view) => view ?? "honey");
+      }
+      const workspace = getPrefJson<PersistedWorkspace>(APP_PREF_KEYS.workspace);
+      if (workspace) {
+        setPersistedWorkspace(workspace);
+        const resolved = resolveInitialNavigation(searchParams, workspace);
+        if (resolved.sessionId !== base.sessionId || resolved.requestedCwd !== base.requestedCwd) {
+          base = resolved;
+        }
+      }
+    }
+    const next = withTabOpen(base, getTabOpen());
     if (next === initialNavigation) return;
     setInitialNavigation(next);
     if (next.sessionId) setInitialSessionRestored(false);
-  }, [initialNavigation]);
+  }, [desktopMode, initialNavigation, searchParams]);
   // Suppresses sessionKey bump in handleCwdChange during the initial URL restore
   const suppressCwdBumpRef = useRef(false);
   // Guards the async workspace restore so a slow response from an earlier
@@ -1134,7 +1198,8 @@ export function AppShell() {
   }, [activeCwd, activeFileTabId, invalidateWorkspaceRestore, newSessionCwd, router, selectedSession, restoreWorkspaceContext]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number) => {
-    // Picking a session means leaving Scheduled / Artifacts; a cold-start restore must not.
+    if (!isRestore && honeyReplayNavigationLockedRef.current) return;
+    // A sidebar selection closes Honey and other pages, including a re-click.
     if (!isRestore) setWorkspaceView(null);
     setNewSessionWorkspaceKind(
       session.workspaceKind
@@ -1167,6 +1232,9 @@ export function AppShell() {
       const sameProject =
         workspaceKeyOf(selectedSession) === workspaceKeyOf(session);
       if (selectedSession.id === session.id && sameProject) {
+        if (pageOpenRef.current) {
+          router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+        }
         if (isMobile) setSidebarOpen(false);
         return;
       }
@@ -1210,6 +1278,7 @@ export function AppShell() {
     cwd: string,
     workspaceKind?: SessionWorkspaceKind,
   ) => {
+    if (honeyReplayNavigationLockedRef.current) return;
     const resolvedWorkspaceKind = workspaceKind
       ?? (chatWorkspaceCwd && cwd === chatWorkspaceCwd ? "chat" : newSessionWorkspaceKind);
     setWorkspaceView(null);
@@ -1420,14 +1489,23 @@ export function AppShell() {
     }
   }, [handleSelectSession, sessionCatalog]);
 
-  const openWorkspaceView = useCallback((view: Exclude<WorkspaceView, null>) => {
+  const openWorkspaceView = useCallback((view: WorkspaceView) => {
+    if (honeyReplayNavigationLocked && view !== "honey") return;
     setWorkspaceView(view);
     if (isMobile) setSidebarOpen(false);
     // Skip the replace when the URL already says so (see handleSelectSession).
-    if (new URLSearchParams(window.location.search).get("view") !== view) {
+    const currentView = new URLSearchParams(window.location.search).get("view");
+    if (view === null) {
+      if (currentView !== null) {
+        router.replace("/", { scroll: false });
+      }
+      return;
+    }
+    if (currentView !== view) {
       router.replace(`?view=${view}`, { scroll: false });
     }
-  }, [isMobile, router]);
+  }, [honeyReplayNavigationLocked, isMobile, router]);
+  const handleOpenHoney = useCallback(() => openWorkspaceView("honey"), [openWorkspaceView]);
   const handleOpenTasks = useCallback(() => openWorkspaceView("tasks"), [openWorkspaceView]);
   // The task the Scheduled page opens on; null opens its list. Bumped per open so
   // picking the same task again from the Tasks calendar still remounts on it.
@@ -1930,6 +2008,19 @@ export function AppShell() {
     activeNewSessionDraftKeyRef.current = newSessionDraftKey;
   }, [newSessionDraftKey]);
   const showChat = selectedSession !== null || effectiveNewSessionCwd !== null;
+  const honeySession = desktopMode && !isChatWorkspaceActive && projectTrust?.trusted &&
+    selectedSession && runningSessionIds.has(selectedSession.id) ? selectedSession.id : null;
+  useEffect(() => {
+    if (!honeySession) return;
+    const controller = new AbortController();
+    void import("@/lib/honey-agent-bridge").then(({ serveHoneyProjectSession }) =>
+      serveHoneyProjectSession(honeySession, controller.signal)
+    ).catch((err) => {
+      if (!controller.signal.aborted) console.warn("Honey project bridge unavailable", err);
+    });
+    return () => controller.abort();
+  }, [honeySession]);
+
   const projectTrustCwd = isChatWorkspaceActive
     ? null
     : selectedSession?.cwd ?? effectiveNewSessionCwd;
@@ -1938,6 +2029,7 @@ export function AppShell() {
   // No chat to wait for: the placeholder is the final first screen. (A restored
   // chat reports from ChatWindow once its history has loaded.)
   useReportDesktopReady(showPlaceholder, "placeholder");
+  useReportDesktopReady(honeyOpen, "honey");
 
   useDesktopWorkspaceTabs({
     desktopMode,
@@ -2047,7 +2139,9 @@ export function AppShell() {
     }
   };
   const activeCwdName = visibleProjectCwd ? getFileName(visibleProjectCwd) || visibleProjectCwd : null;
-  const topBarTitle = tasksOpen
+  const topBarTitle = honeyOpen
+    ? PRODUCT_NAME
+    : tasksOpen
     ? translate("tasks.title")
     : scheduledOpen
     ? translate("scheduled.title")
@@ -2063,7 +2157,7 @@ export function AppShell() {
     : isChatWorkspaceActive
       ? translate("workspace.chatTitle")
       : activeCwdName ?? translate("appshell.subtitle");
-  const windowTitle = isChatWorkspaceActive
+  const windowTitle = honeyOpen ? PRODUCT_NAME : isChatWorkspaceActive
     ? `${topBarTitle} - ${PRODUCT_NAME}`
     : activeCwdName
       ? `${activeCwdName} - ${PRODUCT_NAME}`
@@ -2126,6 +2220,9 @@ export function AppShell() {
         scheduledOpen={scheduledOpen}
         onOpenArtifacts={handleOpenArtifacts}
         artifactsOpen={artifactsOpen}
+        onOpenHoney={handleOpenHoney}
+        honeyOpen={honeyOpen}
+        honeyDisabled={honeyReplayNavigationLocked}
         onChatWorkspaceCwdChange={setChatWorkspaceCwd}
       />
     </>
@@ -2763,14 +2860,6 @@ export function AppShell() {
             </div>
           )}
           {!isMobile && renderProjectTrustWarning(false)}
-          <button
-            type="button"
-            className={`honey-toggle-btn${honeyWorkspaceOpen ? " is-active" : ""}`}
-            onClick={() => setHoneyWorkspaceOpen((open) => !open)}
-            title="打开 Honey 桌面自动化工作台"
-          >
-            Honey
-          </button>
           {!isMobile && showFilePanelToggle && renderMainFileToggle()}
           {/* Top panel dropdown — shared, only one active at a time */}
           {activeTopPanel && topPanelPos && (
@@ -3001,6 +3090,32 @@ export function AppShell() {
                         <div style={{ display: "flex", flexDirection: "column", gap: isMobile ? 16 : 20 }}>
                           {sessionInfoSection}
                           {projectInfoSection}
+                          {sessionStats.taskTrace && (() => {
+                            const safeTrace = sanitizeTrace(sessionStats.taskTrace);
+                            const timeline = buildDebugTimeline(safeTrace);
+                            return (
+                              <details style={{ minWidth: 0 }}>
+                                <summary>
+                                  {translate("debug.title")} · {safeTrace.route} · ?price={safeTrace.unknownPrices} · ?tok={safeTrace.unknownTokens ?? 0} · ?out={safeTrace.unknownOutcomes ?? 0}
+                                </summary>
+                                {section(safeTrace.traceId, timeline.map((row) => [
+                                  String(row.index),
+                                  [`+${row.offsetMs}ms`, row.kind, row.name, row.result, row.branchReason, row.reason,
+                                    row.durationMs != null ? row.durationMs + " ms" : "?ms",
+                                    row.cacheRead != null || row.cacheWrite != null
+                                      ? `cache r=${row.cacheRead ?? "?"} w=${row.cacheWrite ?? "?"}`
+                                      : null,
+                                    row.tokens != null ? translate("session.tokens") + " " + row.tokens : null,
+                                    row.usd != null ? translate("session.cost") + " $" + row.usd.toFixed(5) : null,
+                                  ].filter(Boolean).join(" · "),
+                                ]))}
+                                <a download={safeTrace.traceId + ".json"}
+                                  href={"data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(safeTrace, null, 2))}>
+                                  JSON ↓
+                                </a>
+                              </details>
+                            );
+                          })()}
                           {costBreakdownRows.length > 0 && section(translate("session.costByModel"), costBreakdownRows)}
                           {cacheWarmingSectionRows.length > 0 && section(translate("session.cacheWarming"), cacheWarmingSectionRows)}
                         </div>
@@ -3117,6 +3232,13 @@ export function AppShell() {
           ) : null}
         </div>
 
+        {honeyOpen && (
+          <HoneyWorkspace
+            onClose={() => openWorkspaceView(null)}
+            replayNavigationLocked={honeyReplayNavigationLocked}
+            onReplayNavigationLockChange={setHoneyReplayNavigationLocked}
+          />
+        )}
         {tasksOpen && (
           <TasksView
             sessions={sessionCatalog}
@@ -3566,7 +3688,6 @@ export function AppShell() {
         onProjectTrustChanged={handleProjectTrustChanged}
       />
     )}
-    {honeyWorkspaceOpen && <HoneyWorkspace onClose={() => setHoneyWorkspaceOpen(false)} />}
     {/* After Settings, so it opens above it (z-index 1100 over 1000) when Settings › MCP asks for it. */}
     {projectTrustDialogOpen && projectTrustCwd && (
       <ProjectTrustDialog

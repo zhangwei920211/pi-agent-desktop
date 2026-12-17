@@ -1,3 +1,4 @@
+import { markScheduled } from "../task-governance";
 import type { RunnerDeps, RunnerSession } from "./runner";
 
 /**
@@ -18,6 +19,10 @@ export const liveRunnerDeps: RunnerDeps = {
       ...(options.initialModel ? { initialModel: options.initialModel } : {}),
       ...(options.thinkingLevel ? { thinkingLevel: options.thinkingLevel as never } : {}),
       allowInitialModelFallback: options.allowInitialModelFallback,
+    });
+    const workflowToolLimit = (options as { workflowToolLimit?: unknown }).workflowToolLimit;
+    markScheduled(session.inner, {
+      ...(typeof workflowToolLimit === "number" ? { workflowToolLimit } : {}),
     });
     allowFileRoot(cwd);
     invalidateSessionListCache();

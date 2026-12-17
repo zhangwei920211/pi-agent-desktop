@@ -17,9 +17,7 @@ use crate::honey::hybrid_search::{ingest_parsed_chunk_groups, IngestDocsStats};
 pub const MAX_AUTO_INGEST_BYTES: usize = 100 * 1024 * 1024;
 
 /// Tier-2 adapter families permitted for on-demand documentation retrieval.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DocFetchAdapterKind {
     ScraperAdapter,
@@ -212,9 +210,10 @@ pub async fn fetch_web_doc_via_adapter(
 
     let url_for_fetch = validated_url.clone();
     let adapter_for_fetch = adapter.clone();
-    let response = tokio::task::spawn_blocking(move || fetcher.fetch(&adapter_for_fetch, &url_for_fetch))
-        .await
-        .map_err(|err| HoneyError::Internal(format!("web fetch task failed: {err}")))??;
+    let response =
+        tokio::task::spawn_blocking(move || fetcher.fetch(&adapter_for_fetch, &url_for_fetch))
+            .await
+            .map_err(|err| HoneyError::Internal(format!("web fetch task failed: {err}")))??;
 
     if response.bytes.len() > MAX_AUTO_INGEST_BYTES && !input.allow_large_payload {
         return Err(HoneyError::ConsentRequired(format!(
@@ -251,8 +250,7 @@ fn infer_response_mime(url: &str, bytes: &[u8]) -> String {
         "text/plain".to_owned()
     } else {
         let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
-        if prefix.contains("<html") || prefix.contains("<!doctype html") || prefix.contains("<h1")
-        {
+        if prefix.contains("<html") || prefix.contains("<!doctype html") || prefix.contains("<h1") {
             "text/html".to_owned()
         } else {
             "text/markdown".to_owned()
@@ -277,7 +275,10 @@ mod tests {
             assert_eq!(adapter.kind, AdapterKind::ScraperAdapter);
             assert!(adapter.args.iter().any(|a| a == "--ai-targeted"));
             assert_eq!(
-                adapter.env.get("SCRAPLING_INTERNAL_REQUESTS").map(String::as_str),
+                adapter
+                    .env
+                    .get("SCRAPLING_INTERNAL_REQUESTS")
+                    .map(String::as_str),
                 Some("0")
             );
             Ok(self.response.clone())
@@ -317,7 +318,12 @@ mod tests {
         });
 
         // 1. Rejects non-HTTP(S) schemes cleanly.
-        for bad_url in ["file:///C:/secret.html", "javascript:alert(1)", "ftp://x/a.pdf", ""] {
+        for bad_url in [
+            "file:///C:/secret.html",
+            "javascript:alert(1)",
+            "ftp://x/a.pdf",
+            "",
+        ] {
             let err = fetch_web_doc_via_adapter(
                 &db,
                 &adapters,
@@ -432,12 +438,9 @@ mod tests {
             enabled: true,
             executable: "definitely_missing_scrapling_binary_12345".to_owned(),
             args: vec!["extract".to_owned(), "--ai-targeted".to_owned()],
-            env: [(
-                "SCRAPLING_INTERNAL_REQUESTS".to_owned(),
-                "0".to_owned(),
-            )]
-            .into_iter()
-            .collect(),
+            env: [("SCRAPLING_INTERNAL_REQUESTS".to_owned(), "0".to_owned())]
+                .into_iter()
+                .collect(),
             require_user_audit: false,
             notes: String::new(),
         };

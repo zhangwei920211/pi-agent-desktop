@@ -20,9 +20,17 @@ export function unwrapHoneyResult<T>(res: Result<T, HoneyError>): T {
   throw new Error(formatHoneyError(res.error));
 }
 
-export function summarizeRegionLockJson(raw: string | null | undefined): string {
+export interface RegionLockSummaryLabels {
+  unbound?: string;
+  invalid?: string;
+}
+
+export function summarizeRegionLockJson(
+  raw: string | null | undefined,
+  labels?: RegionLockSummaryLabels,
+): string {
   if (!raw || raw.trim().length === 0) {
-    return "未绑定区域锁";
+    return labels?.unbound ?? "No region lock bound";
   }
   try {
     const parsed = JSON.parse(raw) as {
@@ -37,6 +45,68 @@ export function summarizeRegionLockJson(raw: string | null | undefined): string 
     }
     return proc;
   } catch {
-    return "区域锁元数据已损坏";
+    return labels?.invalid ?? "Corrupted region lock metadata";
   }
+}
+
+export interface SnapshotTargetPoint {
+  screenX: number;
+  screenY: number;
+  relX: number;
+  relY: number;
+  normX: number;
+  normY: number;
+}
+
+export interface MapSnapshotClickInput {
+  clientX: number;
+  clientY: number;
+  renderedLeft: number;
+  renderedTop: number;
+  renderedWidth: number;
+  renderedHeight: number;
+  allowedRect: { x: number; y: number; width: number; height: number };
+}
+
+/**
+ * Maps a click inside a rendered region snapshot `<img>` to clamped physical desktop coordinates
+ * guaranteed to fall within `[allowedRect.x, allowedRect.x + width - 1] x [allowedRect.y, allowedRect.y + height - 1]`.
+ */
+export function mapSnapshotClickToScreenPoint(
+  input: MapSnapshotClickInput,
+): SnapshotTargetPoint | null {
+  const {
+    clientX,
+    clientY,
+    renderedLeft,
+    renderedTop,
+    renderedWidth,
+    renderedHeight,
+    allowedRect,
+  } = input;
+  if (
+    !Number.isFinite(renderedWidth) ||
+    !Number.isFinite(renderedHeight) ||
+    renderedWidth <= 0 ||
+    renderedHeight <= 0 ||
+    allowedRect.width <= 0 ||
+    allowedRect.height <= 0
+  ) {
+    return null;
+  }
+
+  const normX = Math.min(1, Math.max(0, (clientX - renderedLeft) / renderedWidth));
+  const normY = Math.min(1, Math.max(0, (clientY - renderedTop) / renderedHeight));
+  const maxRelX = Math.max(0, allowedRect.width - 1);
+  const maxRelY = Math.max(0, allowedRect.height - 1);
+  const relX = Math.min(maxRelX, Math.max(0, Math.floor(normX * allowedRect.width)));
+  const relY = Math.min(maxRelY, Math.max(0, Math.floor(normY * allowedRect.height)));
+  return {
+    screenX: allowedRect.x + relX,
+    screenY: allowedRect.y + relY,
+    relX,
+    relY,
+    normX,
+    normY,
+  };
 }

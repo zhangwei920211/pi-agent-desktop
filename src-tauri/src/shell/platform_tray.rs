@@ -119,9 +119,10 @@ pub fn build_linux_tray(app: &tauri::App) -> Result<(), std::io::Error> {
         icon: linux_tray_icon(icon),
     });
 
+    let log_app = app.handle().clone();
     std::thread::spawn(move || {
         if let Err(error) = service.run() {
-            eprintln!("Pi Agent Linux tray stopped: {error}");
+            crate::logging::desktop_log(&log_app, &format!("Pi Agent Linux tray stopped: {error}"));
         }
     });
     Ok(())
@@ -135,7 +136,14 @@ pub fn build_linux_tray(app: &tauri::App) -> Result<(), std::io::Error> {
 pub fn build_platform_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let show_item = MenuItem::with_id(app, "show", "Show Pi Agent", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit Pi Agent", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+    let stop = MenuItem::with_id(
+        app,
+        "honey-stop",
+        "Stop Honey automation",
+        true,
+        None::<&str>,
+    )?;
+    let menu = Menu::with_items(app, &[&show_item, &stop, &quit_item])?;
     let icon = app
         .default_window_icon()
         .cloned()
@@ -147,6 +155,7 @@ pub fn build_platform_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::E
         .tooltip("Pi Agent")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main_window(app),
+            "honey-stop" => crate::honey::input_arbiter::stop(app),
             "quit" => quit_application(app),
             _ => {}
         })

@@ -25,6 +25,8 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npx tsc --noEmit
+      - run: node scripts/honey-ipc.mjs check
+      - run: npm run eval:orchestration
       - run: npm test
 
   # demo/ keeps copies of components/, hooks/ and lib/ and is only built by the
@@ -58,7 +60,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -83,6 +85,7 @@ jobs:
             const p = 'src-tauri/' + r;
             if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true });
           }"
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
@@ -97,7 +100,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -112,6 +115,7 @@ jobs:
             const p = 'src-tauri/' + r;
             if (!fs.existsSync(p)) fs.mkdirSync(p, { recursive: true });
           }"
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
@@ -159,7 +163,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 22.19.0
+          node-version: 24
           cache: npm
       - run: npm ci
       - name: Stage the desktop payload with a credential canary

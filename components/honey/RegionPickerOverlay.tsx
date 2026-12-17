@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { commands, type ScreenRect } from "@/lib/honey-bindings";
+import { useI18n } from "@/hooks/useI18n";
+import { commands, type LogicalSelectionRect, type ScreenRect } from "@/lib/honey-bindings";
 
 interface DragCoords {
   startX: number;
@@ -22,33 +23,60 @@ function formatHoneyError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function RegionPickerOverlay() {
+type PickerStatus =
+  | { kind: "initial" }
+  | { kind: "too_small" }
+  | { kind: "binding" }
+  | { kind: "rejected"; error: string }
+  | { kind: "failed"; error: string }
+  | { kind: "raw"; message: string };
+
+interface CalibrationPicker {
+  width: number;
+  height: number;
+  onDraw: (rect: ScreenRect) => void;
+}
+
+export function RegionPickerOverlay({ calibration }: { calibration?: CalibrationPicker } = {}) {
+  const { t } = useI18n();
   const [drag, setDrag] = useState<DragCoords | null>(null);
   const [busy, setBusy] = useState(false);
-  const [statusMessage, setStatusMessage] = useState(
-    "Drag across the target application region to lock bounds (Esc to cancel)",
-  );
+  const [status, setStatus] = useState<PickerStatus>({ kind: "initial" });
 
   useEffect(() => {
+    if (calibration) return;
+    const generation = Number(new URLSearchParams(location.search).get("generation"));
+    // A hidden WebView may suspend animation frames until Rust reveals it.
+    const reportReady = () => {
+      if (!generation) return;
+      void commands.honeyPickerReady(generation).then((result) => {
+        if (result.status === "error") setStatus({ kind: "raw", message: formatHoneyError(result.error) });
+      }).catch((e) => setStatus({ kind: "raw", message: formatHoneyError(e) }));
+    };
+    const frame = window.setTimeout(reportReady, 0);
+    const heartbeat = window.setInterval(reportReady, 1000);
     const prevHtmlBg = document.documentElement.style.background;
     const prevBodyBg = document.body.style.background;
     document.documentElement.style.background = "transparent";
     document.body.style.background = "transparent";
     return () => {
+      window.clearTimeout(frame);
+      window.clearInterval(heartbeat);
       document.documentElement.style.background = prevHtmlBg;
       document.body.style.background = prevBodyBg;
     };
-  }, []);
+  }, [calibration]);
 
   const cancelSelection = useCallback(async () => {
     try {
-      await commands.honeyClearRegionLock();
+      await commands.honeyCloseRegionPicker();
     } catch {
       // Window may already be closing.
     }
   }, []);
 
   useEffect(() => {
+    if (calibration) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -57,18 +85,26 @@ export function RegionPickerOverlay() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cancelSelection]);
+  }, [cancelSelection, calibration]);
+
+  const point = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!calibration) return [event.clientX, event.clientY];
+    const frame = event.currentTarget.getBoundingClientRect();
+    return [Math.max(0, Math.min(frame.width, event.clientX - frame.left)),
+      Math.max(0, Math.min(frame.height, event.clientY - frame.top))];
+  };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (busy || event.button !== 0) {
       return;
     }
     event.currentTarget.setPointerCapture(event.pointerId);
+    const [x, y] = point(event);
     setDrag({
-      startX: event.clientX,
-      startY: event.clientY,
-      currentX: event.clientX,
-      currentY: event.clientY,
+      startX: x,
+      startY: y,
+      currentX: x,
+      currentY: y,
     });
   };
 
@@ -76,10 +112,11 @@ export function RegionPickerOverlay() {
     if (!drag || busy) {
       return;
     }
+    const [x, y] = point(event);
     setDrag({
       ...drag,
-      currentX: event.clientX,
-      currentY: event.clientY,
+      currentX: x,
+      currentY: y,
     });
   };
 
@@ -98,36 +135,55 @@ export function RegionPickerOverlay() {
     setDrag(null);
 
     if (width < MIN_SELECTION_CSS_PX || height < MIN_SELECTION_CSS_PX) {
-      setStatusMessage("Selection too small; drag at least 8px across target window (Esc to cancel)");
+      setStatus({ kind: "too_small" });
       return;
     }
 
-    const dpr = typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0
-      ? window.devicePixelRatio
-      : 1;
-    const screenOriginX = typeof window.screenX === "number" ? window.screenX : 0;
-    const screenOriginY = typeof window.screenY === "number" ? window.screenY : 0;
+    if (calibration) {
+      const frame = event.currentTarget.getBoundingClientRect();
+      const sx = calibration.width / frame.width;
+      const sy = calibration.height / frame.height;
+      calibration.onDraw({ x: Math.floor(left * sx), y: Math.floor(top * sy),
+        width: Math.max(1, Math.floor(width * sx)), height: Math.max(1, Math.floor(height * sy)) });
+      return;
+    }
 
-    const physicalRect: ScreenRect = {
-      x: Math.round((screenOriginX + left) * dpr),
-      y: Math.round((screenOriginY + top) * dpr),
-      width: Math.max(1, Math.round(width * dpr)),
-      height: Math.max(1, Math.round(height * dpr)),
+    const selection: LogicalSelectionRect = {
+      x: left,
+      y: top,
+      width: Math.max(1, width),
+      height: Math.max(1, height),
+      originPhysicalX: null,
+      originPhysicalY: null,
+      dpiScale: null,
     };
 
     setBusy(true);
-    setStatusMessage("Binding target window and locking region...");
+    setStatus({ kind: "binding" });
     try {
-      const result = await commands.honeyConfirmRegionSelection(physicalRect);
+      const result = await commands.honeyConfirmLogicalRegionSelection(selection, null);
       if (result.status === "error") {
-        setStatusMessage(`Region lock rejected: ${formatHoneyError(result.error)}`);
+        setStatus({ kind: "rejected", error: formatHoneyError(result.error) });
         setBusy(false);
       }
     } catch (error) {
-      setStatusMessage(`Region lock failed: ${formatHoneyError(error)}`);
+      setStatus({ kind: "failed", error: formatHoneyError(error) });
       setBusy(false);
     }
   };
+
+  const statusMessage =
+    status.kind === "initial"
+      ? t("honey.picker.initialHint")
+      : status.kind === "too_small"
+        ? t("honey.picker.tooSmall")
+        : status.kind === "binding"
+          ? t("honey.picker.binding")
+          : status.kind === "rejected"
+            ? t("honey.picker.rejected", { error: status.error })
+            : status.kind === "failed"
+              ? t("honey.picker.failed", { error: status.error })
+              : status.message;
 
   const box = drag
     ? {
@@ -141,52 +197,18 @@ export function RegionPickerOverlay() {
   return (
     <div
       onPointerDown={handlePointerDown}
+      onPointerCancel={() => { setDrag(null); if (!calibration) void cancelSelection(); }}
       onPointerMove={handlePointerMove}
       onPointerUp={(e) => {
         void handlePointerUp(e);
       }}
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 9999,
-        cursor: busy ? "wait" : "crosshair",
-        userSelect: "none",
-        background: "rgba(15, 23, 42, 0.16)",
-      }}
+      className="honey-region-picker"
+      aria-busy={busy}
     >
-      <div
-        style={{
-          position: "fixed",
-          top: 16,
-          left: "50%",
-          transform: "translateX(-50%)",
-          padding: "8px 14px",
-          borderRadius: 8,
-          background: "rgba(15, 23, 42, 0.88)",
-          color: "#f8fafc",
-          fontSize: 13,
-          fontFamily: "var(--font-noto-mono), monospace",
-          pointerEvents: "none",
-          boxShadow: "0 4px 20px rgba(0, 0, 0, 0.35)",
-        }}
-      >
-        {statusMessage}
-      </div>
+      {!calibration && <div className="honey-region-picker-hint">{statusMessage}</div>}
 
       {box && box.width > 0 && box.height > 0 ? (
-        <div
-          style={{
-            position: "fixed",
-            left: box.left,
-            top: box.top,
-            width: box.width,
-            height: box.height,
-            border: "2px solid #f59e0b",
-            background: "rgba(245, 158, 11, 0.14)",
-            pointerEvents: "none",
-            boxSizing: "border-box",
-          }}
-        />
+        <div className="honey-region-picker-selection" style={box} />
       ) : null}
     </div>
   );

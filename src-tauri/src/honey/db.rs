@@ -171,6 +171,74 @@ pub const BASELINE_MIGRATIONS: &[Migration] = &[
                 ON workflow_steps(workflow_id, step_index);
         "#,
     },
+    Migration {
+        version: 4,
+        name: "004_m3_replay_runs_and_audit",
+        sql: r#"
+            CREATE TABLE IF NOT EXISTS replay_runs (
+                run_id             TEXT PRIMARY KEY,
+                workflow_id        TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+                status             TEXT NOT NULL,
+                current_step_index INTEGER NOT NULL DEFAULT 1,
+                executed_steps     INTEGER NOT NULL DEFAULT 0,
+                paused_reason      TEXT,
+                latest_screenshot  TEXT,
+                region_lock_json   TEXT NOT NULL,
+                opts_json          TEXT NOT NULL,
+                created_at         TEXT NOT NULL,
+                updated_at         TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_replay_runs_workflow_status
+                ON replay_runs(workflow_id, status);
+
+            CREATE TABLE IF NOT EXISTS audit_events (
+                id               TEXT PRIMARY KEY,
+                event_kind       TEXT NOT NULL,
+                lock_id          TEXT,
+                target_hwnd      INTEGER,
+                action_kind      TEXT NOT NULL,
+                outcome          TEXT NOT NULL,
+                reason           TEXT,
+                pre_sha256       TEXT,
+                post_sha256      TEXT,
+                created_at_ms    INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_audit_events_created
+                ON audit_events(created_at_ms DESC);
+        "#,
+    },
+    Migration {
+        version: 5,
+        name: "005_m5_onboarding_catalog",
+        sql: include_str!("005_m5_onboarding_catalog.sql"),
+    },
+    Migration {
+        version: 6,
+        name: "006_capability_approvals",
+        sql: r#"
+            ALTER TABLE capability_nodes ADD COLUMN risk_level TEXT NOT NULL DEFAULT 'safe'
+              CHECK(risk_level IN ('safe','container','destructive_blocked'));
+            ALTER TABLE capability_nodes ADD COLUMN traversal_task_id TEXT;
+            ALTER TABLE capability_nodes ADD COLUMN tooltip TEXT NOT NULL DEFAULT '';
+            ALTER TABLE capability_scripts ADD COLUMN approved_task_id TEXT;
+            ALTER TABLE capability_scripts ADD COLUMN workflow_revision INTEGER;
+            ALTER TABLE capability_scripts ADD COLUMN intent TEXT;
+            CREATE UNIQUE INDEX idx_capability_intent ON capability_scripts(software_id,intent COLLATE NOCASE);
+        "#,
+    },
+    Migration {
+        version: 7,
+        name: "007_m5_replay_evidence_and_journal",
+        sql: r#"
+            ALTER TABLE replay_runs ADD COLUMN workflow_revision INTEGER NOT NULL DEFAULT 1;
+            ALTER TABLE replay_runs ADD COLUMN before_evidence TEXT;
+            ALTER TABLE replay_runs ADD COLUMN after_evidence TEXT;
+            ALTER TABLE replay_runs ADD COLUMN step_journal_json TEXT NOT NULL DEFAULT '[]';
+            ALTER TABLE replay_runs ADD COLUMN lifecycle_detail TEXT;
+        "#,
+    },
 ];
 
 /// Thread-safe handle to Honey's SQLite (`WAL + FTS5 + sqlite-vec`) database.
@@ -228,7 +296,11 @@ impl HoneyDb {
     }
 
     /// Applies additional monotonic migrations idempotently inside transactions.
-    pub fn apply_migrations(&self, clock: &dyn Clock, migrations: &[Migration]) -> HoneyResult<Vec<i64>> {
+    pub fn apply_migrations(
+        &self,
+        clock: &dyn Clock,
+        migrations: &[Migration],
+    ) -> HoneyResult<Vec<i64>> {
         let mut guard = self
             .conn
             .lock()
@@ -327,7 +399,8 @@ fn apply_migrations(
     let mut applied_versions = Vec::new();
     let mut current_max = 0_i64;
     {
-        let mut stmt = conn.prepare("SELECT version FROM schema_migrations ORDER BY version ASC")?;
+        let mut stmt =
+            conn.prepare("SELECT version FROM schema_migrations ORDER BY version ASC")?;
         let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
         for row in rows {
             let version = row?;
@@ -379,6 +452,57 @@ mod tests {
     use crate::honey::error::FixedClock;
 
     #[test]
+    fn m5_upgrade_fails_closed_and_invalidates_revoked_evidence() -> HoneyResult<()> {
+        let dir = tempfile::tempdir()?;
+        let clock = FixedClock::new(10);
+        ensure_sqlite_vec_registered();
+        let mut old = Connection::open(dir.path().join("honey.db"))?;
+        apply_migrations(&mut old, &clock, &BASELINE_MIGRATIONS[..4])?;
+        old.execute_batch(
+            "INSERT INTO software_assets(id,display_name,version,doc_source_tier,init_status,created_at,updated_at)
+             VALUES('a','A','1','third_party_confirmed','ready','',''),('b','B','1','local','ready','','');
+             INSERT INTO capability_nodes(id,software_id,node_kind,name,source_kind)
+             VALUES('n','a','menu','Export','uia'),('m','b','menu','Other','uia');
+             INSERT INTO doc_chunks VALUES('d','a','file','',0,'export PDF','hash');"
+        )?;
+        drop(old);
+        let db = HoneyDb::open(dir.path(), &clock)?;
+        db.with_conn_sync(|c| {
+            let tier: String = c.query_row("SELECT source_tier||'/'||adoption_status FROM doc_chunks", [], |r|r.get(0))?;
+            assert_eq!(tier, "unknown/pending");
+            let bind = "INSERT INTO capability_ledger_entries
+                (id,software_id,capability_node_id,feature_name,entry_path,description,impl_channel,
+                 annotation_source,doc_chunk_id,evidence_excerpt,review_status,updated_at_ms)
+                VALUES('l','a','n','Export','File','PDF','interface','doc_verified','d','PDF','verified',1)";
+            assert!(c.execute(bind, []).is_err());
+            assert!(c.execute("UPDATE capability_nodes SET parent_id='m' WHERE id='n'", []).is_err());
+            c.execute("UPDATE doc_chunks SET source_tier='official',adoption_status='adopted'", [])?;
+            c.execute(bind, [])?;
+            assert!(c.execute("UPDATE capability_ledger_entries SET software_id='b'", []).is_err());
+            assert!(c.execute("UPDATE capability_ledger_entries SET evidence_excerpt='made up'", []).is_err());
+            for revoke in ["UPDATE doc_chunks SET source_tier='community'",
+                           "UPDATE doc_chunks SET content='new PDF'", "DELETE FROM doc_chunks"] {
+                c.execute(revoke, [])?;
+                assert!(c.query_row("SELECT description='' AND doc_chunk_id IS NULL AND
+                    annotation_source='pending_human_calibration' AND review_status='pending_human_calibration'
+                    FROM capability_ledger_entries", [], |r|r.get::<_,bool>(0))?);
+                if !revoke.starts_with("DELETE") {
+                    c.execute("DELETE FROM capability_ledger_entries", [])?;
+                    c.execute("UPDATE doc_chunks SET source_tier='local'", [])?;
+                    c.execute(bind, [])?;
+                }
+            }
+            Ok(())
+        })?;
+        drop(db);
+        assert_eq!(
+            HoneyDb::open(dir.path(), &clock)?.applied_migration_versions()?,
+            [1, 2, 3, 4, 5, 6, 7]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn tempdir_db_enables_wal_foreign_keys_dirs_and_idempotent_migrations() {
         let dir = match tempfile::tempdir() {
             Ok(dir) => dir,
@@ -397,13 +521,15 @@ mod tests {
         assert!(honey_dir.join("docs_cache").is_dir());
 
         let check = db.with_conn_sync(|conn| {
-            let journal: String =
-                conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+            let journal: String = conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
             let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
             Ok((journal, fk))
         });
         assert_eq!(check, Ok(("wal".to_owned(), 1)));
-        assert_eq!(db.applied_migration_versions(), Ok(vec![1, 2, 3]));
+        assert_eq!(
+            db.applied_migration_versions(),
+            Ok(vec![1, 2, 3, 4, 5, 6, 7])
+        );
 
         // Re-opening must keep existing migrations untouched (idempotent).
         drop(db);
@@ -411,7 +537,10 @@ mod tests {
             Ok(db) => db,
             Err(err) => panic!("HoneyDb::open reopen failed: {err}"),
         };
-        assert_eq!(reopened.applied_migration_versions(), Ok(vec![1, 2, 3]));
+        assert_eq!(
+            reopened.applied_migration_versions(),
+            Ok(vec![1, 2, 3, 4, 5, 6, 7])
+        );
     }
 
     #[test]

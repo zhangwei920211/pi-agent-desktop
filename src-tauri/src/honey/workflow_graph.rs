@@ -7,6 +7,36 @@ use petgraph::graph::DiGraph;
 use crate::honey::error::{HoneyError, HoneyResult};
 use crate::honey::region::ActiveRegionLock;
 
+/// Strongly-typed workflow step payload contract (`O2`), exported via `tauri-specta`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StepPayload {
+    Pointer {
+        rx: Option<i32>,
+        ry: Option<i32>,
+        button: Option<String>,
+        count: Option<u32>,
+        uia_name: Option<String>,
+        uia_role: Option<String>,
+        uia_automation_id: Option<String>,
+    },
+    Text {
+        text: String,
+    },
+    Hotkey {
+        keys: Vec<String>,
+    },
+    Bridge {
+        bridge_adapter_id: String,
+        bridge_operation: String,
+        bridge_params_json: String,
+        audited_at: String,
+    },
+    Wait {
+        wait_ms: u64,
+    },
+}
+
 /// Lifecycle state of a Honey workflow snapshot (`SPEC-M3` 3.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
@@ -252,7 +282,8 @@ pub fn validate_region_lock_json(raw: &str) -> HoneyResult<ActiveRegionLock> {
     Ok(lock)
 }
 
-/// Validates JSON payload syntax and extracts optional V2-ready dependency indices.
+/// Validates JSON payload syntax, rejects persisted screen-absolute `x/y` coordinates (`R1`),
+/// and extracts optional V2-ready dependency indices.
 pub fn validate_action_payload_json(raw: &str) -> HoneyResult<serde_json::Value> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -260,9 +291,18 @@ pub fn validate_action_payload_json(raw: &str) -> HoneyResult<serde_json::Value>
             "actionPayloadJson must not be blank".to_owned(),
         ));
     }
-    serde_json::from_str::<serde_json::Value>(trimmed).map_err(|err| {
+    let val = serde_json::from_str::<serde_json::Value>(trimmed).map_err(|err| {
         HoneyError::InvalidInput(format!("actionPayloadJson must be valid JSON: {err}"))
-    })
+    })?;
+    if let Some(obj) = val.as_object() {
+        if obj.contains_key("x") || obj.contains_key("y") {
+            return Err(HoneyError::InvalidInput(
+                "persisted workflow steps must use relative `rx`/`ry` and UIA anchors, not absolute screen `x`/`y`"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(val)
 }
 
 fn extract_dependency_indices(payload: &serde_json::Value) -> HoneyResult<Vec<u32>> {
@@ -445,6 +485,7 @@ mod tests {
             },
             dpi_scale: 1.0,
             locked_at: "1700000000000".to_owned(),
+            snapshot_file_path: None,
         };
         serde_json::to_string(&lock).expect("serialize sample lock")
     }
@@ -487,8 +528,8 @@ mod tests {
     fn valid_linear_draft_solidifies_with_toposort_order() {
         // Intentionally insert step 2 before step 1 to verify deterministic topological sorting.
         let snapshot = sample_snapshot(vec![
-            make_step(2, "Click canvas", r#"{"x":220,"y":180}"#),
-            make_step(1, "Click Polyline", r#"{"x":140,"y":120}"#),
+            make_step(2, "Click canvas", r#"{"rx":220,"ry":180}"#),
+            make_step(1, "Click Polyline", r#"{"rx":140,"ry":120}"#),
         ]);
         let draft = Workflow::<Draft>::from_snapshot(snapshot).expect("valid draft");
         let solidified = draft.solidify(&[]).expect("solidify valid DAG");
@@ -545,10 +586,7 @@ mod tests {
             .expect_err("empty workflow cannot solidify");
         assert!(matches!(empty, HoneyError::WorkflowState(_)));
 
-        let dup = sample_snapshot(vec![
-            make_step(1, "A", r#"{}"#),
-            make_step(1, "B", r#"{}"#),
-        ]);
+        let dup = sample_snapshot(vec![make_step(1, "A", r#"{}"#), make_step(1, "B", r#"{}"#)]);
         let dup_err = Workflow::<Draft>::from_snapshot(dup)
             .expect("draft wraps")
             .solidify(&[])

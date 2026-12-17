@@ -74,7 +74,7 @@ export interface AttachedImage {
 interface Props {
   /** Explicit user draft clearing also leaves history-edit mode; never called on send. */
   onClearDraft?: () => void;
-  onSend: (message: string, images?: AttachedImage[]) => void;
+  onSend: (message: string, images?: AttachedImage[], originalDraft?: string) => void;
   /** Files picked with "+": images and other files. Without it the picker takes images only. */
   onAttachFiles?: (files: File[]) => void;
   onAbort: () => void;
@@ -101,6 +101,8 @@ interface Props {
   onDismissModelScopeWarnings?: () => void;
   /** Open the provider/auth configuration modal (offered for unauthenticated-provider warnings). */
   onOpenModelsConfig?: () => void;
+  missingModelCredentials?: boolean;
+  onConfigureProvider?: () => void;
   onModelChange?: (provider: string, modelId: string) => void;
   modelSwitching?: boolean;
   /** The model new sessions start with, starred in the model selector. */
@@ -839,7 +841,7 @@ export function ModelScopeWarningBanner({
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
-  onClearDraft, onSend, onAttachFiles, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, workspaceUnavailable, onRecheckWorkspace, modelScopeWarnings, onDismissModelScopeWarnings, onOpenModelsConfig, onModelChange, modelSwitching,
+  onClearDraft, onSend, onAttachFiles, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, missingModelCredentials, onConfigureProvider, workspaceUnavailable, onRecheckWorkspace, modelScopeWarnings, onDismissModelScopeWarnings, onOpenModelsConfig, onModelChange, modelSwitching,
   defaultModel, onSetDefaultModel,
   onCompact, onAbortCompaction, isCompacting, compactError, compactNotice, compactResult, summarizationRetry, toolPreset, onToolPresetChange,
   thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
@@ -869,6 +871,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const { fontSize } = useChatAppearance();
   const isMobile = useIsMobile();
   const composerRef = useRef<HTMLDivElement | null>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const [composerTier, setComposerTier] = useState<ComposerTier>(() => (isMobile ? "narrow" : "normal"));
 
   useEffect(() => {
@@ -1482,7 +1485,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const submitResolvedMessage = useCallback(async (
     msg: string,
     images: AttachedImage[],
-    submit: (message: string, images?: AttachedImage[]) => void,
+    submit: Props["onSend"],
     clearBeforeSubmit = false,
   ) => {
     if (submissionPendingRef.current || draftKeyRef.current !== draftKey) return;
@@ -1501,7 +1504,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         && attachedFilesRef.current === files;
       // Queue handlers can synchronously restore a rejected submission.
       if (clearBeforeSubmit && unchanged()) clearInput();
-      submit(composeMessageWithAttachedFiles(resolved, files), images.length ? images : undefined);
+      submit(composeMessageWithAttachedFiles(resolved, files), images.length ? images : undefined, composeMessageWithAttachedFiles(text, files));
       if (!clearBeforeSubmit && unchanged()) clearInput();
     } finally {
       if (generation === submissionGenerationRef.current) submissionPendingRef.current = false;
@@ -2339,6 +2342,36 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           dismissLabel={t("chat.modelScopeDismiss")}
           onOpenModelsConfig={onOpenModelsConfig}
         />
+        {missingModelCredentials && (
+          <ModelNoticeBanner
+            tone="error"
+            title={t("chat.missingModelCredentials")}
+            body={t("chat.missingModelCredentialsDraft")}
+            action={
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 6 }}>
+                {onConfigureProvider && (
+                  <button type="button" onClick={onConfigureProvider} style={{ color: "inherit", textDecoration: "underline" }}>
+                    {t("chat.configureModelProvider")}
+                  </button>
+                )}
+                {onModelChange && (
+                  <button
+                    type="button"
+                    disabled={modelSwitching}
+                    onClick={() => {
+                      const trigger = modelTriggerRef.current;
+                      trigger?.focus();
+                      if (trigger?.getAttribute("aria-expanded") === "false") trigger.click();
+                    }}
+                    style={{ color: "inherit", textDecoration: "underline" }}
+                  >
+                    {t("chat.switchModel")}
+                  </button>
+                )}
+              </div>
+            }
+          />
+        )}
         {showImageUnsupportedWarning && (() => {
           const entry = modelList?.find((m) => m.provider === model?.provider && m.id === model?.modelId);
           return (
@@ -3124,8 +3157,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               />
             )}
             {/* Model selector — visible always, busy while a switch is pending; a switch during a run applies from its next request (C2) */}
-            {(modelOptions.length > 0 || model || modelError) && onModelChange && (
+            {(modelOptions.length > 0 || model || modelError || missingModelCredentials) && onModelChange && (
               <ModelSelector
+                triggerRef={modelTriggerRef}
                 options={modelOptions}
                 value={model}
                 onChange={onModelChange}
