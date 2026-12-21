@@ -1,4 +1,3 @@
-import path from "node:path";
 import { isHighRiskIntent } from "./task-router.ts";
 
 export interface PreToolCheckContext {
@@ -56,6 +55,8 @@ const MUTATING_TOOLS = new Set([
   "honey_fetch_web_doc_via_adapter",
 ]);
 
+const TEXT_PAYLOAD_TOOLS = new Set(["read", "grep", "ls", "find", "bash", "write", "edit"]);
+
 const HONEY_SOFTWARE_TOOLS = new Set([
   "honey_query_capabilities",
   "honey_search_doc_chunks",
@@ -78,6 +79,10 @@ function hasInlineBase64(value: unknown, depth = 0): boolean {
 }
 
 function isWithinRoot(targetPath: string, root: string): boolean {
+  // This module is also imported by the desktop webview. Only the server can
+  // resolve local filesystem roots. Refuse checks without a native path API.
+  const path = typeof process !== "undefined" ? process.getBuiltinModule?.("node:path") : undefined;
+  if (!path) return false;
   const resolvedRoot = path.resolve(root);
   const resolvedTarget = path.resolve(resolvedRoot, targetPath);
   const rel = path.relative(resolvedRoot, resolvedTarget);
@@ -192,7 +197,7 @@ function tryParseJson(raw: unknown): unknown {
   }
 }
 
-function extractPayload(result: unknown): { malformed: boolean; data: unknown; text?: string } {
+function extractPayload(result: unknown, toolName: string): { malformed: boolean; data: unknown; text?: string } {
   if (result == null) return { malformed: true, data: null };
   if (typeof result !== "object") return { malformed: false, data: result };
   const record = result as Record<string, unknown>;
@@ -203,7 +208,10 @@ function extractPayload(result: unknown): { malformed: boolean; data: unknown; t
     )?.text;
     if (firstText !== undefined) {
       const parsed = tryParseJson(firstText);
-      if (parsed === undefined) return { malformed: true, data: null, text: firstText };
+      if (parsed === undefined) {
+        if (TEXT_PAYLOAD_TOOLS.has(toolName)) return { malformed: false, data: firstText, text: firstText };
+        return { malformed: true, data: null, text: firstText };
+      }
       return { malformed: false, data: parsed, text: firstText };
     }
     return { malformed: false, data: record.structuredContent ?? record };
@@ -219,7 +227,7 @@ export function validateAfterToolCall(ctx: PostToolCheckContext): ContractCheckR
   const toolName = ctx.toolName?.trim() ?? "";
   if (ctx.isError) return { ok: true, stage: "post_contract" };
 
-  const extracted = extractPayload(ctx.result);
+  const extracted = extractPayload(ctx.result, toolName);
   if (extracted.malformed) {
     return failPost("invalid_structure", `Tool ${toolName} returned a malformed result payload.`);
   }
