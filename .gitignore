@@ -70,3 +70,7 @@ e2e_*.mjs
 
 # Built phone shell for the relay entry host (npm run relay:shell)
 /relay-shell/dist/
+
+/.scratch/m4/
+/src-tauri/resources/bin/*
+!/src-tauri/resources/bin/.gitkeep

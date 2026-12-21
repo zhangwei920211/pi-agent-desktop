@@ -5,6 +5,7 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
+use super::webview_recovery;
 #[cfg(target_os = "macos")]
 use super::window_appkit::{self, set_title_keeping_traffic_lights};
 use crate::logging::{desktop_log, since_process_start_ms};
@@ -14,7 +15,6 @@ use crate::native_prefs::{
 #[cfg(not(target_os = "macos"))]
 use crate::native_prefs::{is_wayland, theme_background_color};
 use crate::shell::{open_external, schedule_reveal_after_page_load, WINDOW_LABEL};
-use super::webview_recovery;
 
 /// Where the macOS traffic lights go, in logical points from the window's
 /// top-left corner: X is the close button's left edge, CENTRE_Y the buttons'
@@ -48,7 +48,7 @@ pub fn build_window(app: &tauri::AppHandle, app_url: Url) -> tauri::Result<Webvi
     let stored_theme = read_stored_theme(app);
 
     let mut builder = WebviewWindowBuilder::new(app, WINDOW_LABEL, WebviewUrl::External(app_url))
-        .title("Pi Agent")
+        .title("Honey")
         .inner_size(1440.0, 900.0)
         .min_inner_size(900.0, 600.0)
         .resizable(true)

@@ -47,6 +47,8 @@ test("Linux and Windows packaging include the bundled Node runtime", async () =>
   assert.deepEqual(linuxConfig.bundle.targets, ["deb"]);
   assert.ok(linuxConfig.bundle.resources.includes("resources/node"));
   assert.deepEqual(windowsConfig.bundle.targets, ["nsis"]);
+  assert.equal(windowsConfig.bundle.windows.webviewInstallMode.type, "offlineInstaller");
+  assert.ok(windowsConfig.bundle.resources.includes("resources/bin"));
   assert.ok(windowsConfig.bundle.icon.includes("icons/icon.ico"));
   assert.ok(windowsConfig.bundle.resources.includes("resources/node"));
 });

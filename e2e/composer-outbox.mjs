@@ -43,6 +43,11 @@ function makeSession() {
 const server = createServer(async (request, response) => {
   try {
     const path = new URL(request.url, 'http://fixture').pathname;
+    if (path === '/api/agent/credential-fixture/events') {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+      response.write('data: {"type":"connected"}\n\n');
+      return;
+    }
     if (path === '/events') {
       response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
       response.write('data: {}\n\n'); const owner = current; owner.clients.add(response); request.on('close', () => owner.clients.delete(response)); return;
@@ -62,6 +67,64 @@ const base = 'http://127.0.0.1:' + server.address().port;
 let browser;
 try {
   browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true });
+  const credentialsPage = await browser.newPage({ viewport: { width: 390, height: 760 } });
+  const prompts = [];
+  const credentialErrors = [];
+  credentialsPage.on('pageerror', error => credentialErrors.push(error.message));
+  credentialsPage.on('console', message => {
+    if (message.type() === 'error' && message.text().includes('No API key found')) credentialErrors.push(message.text());
+  });
+  await credentialsPage.addInitScript(() => localStorage.setItem('pi-locale', 'zh-CN'));
+  await credentialsPage.route('**/*', route => route.request().url().startsWith(base) ? route.continue() : route.abort());
+  let selectedModel = 'fixture-model';
+  await credentialsPage.route('**/api/**', async route => {
+    const req = route.request();
+    const { pathname } = new URL(req.url());
+    if (pathname.endsWith('/events')) return route.continue();
+    const model = { provider: 'fixture', modelId: selectedModel };
+    if (pathname === '/api/models') return route.fulfill({ json: {
+      defaultModel: model, models: {}, modelList: [
+        { id: 'fixture-model', name: 'Fixture model', provider: 'fixture' },
+        { id: 'alternate', name: 'Alternate fixture model', provider: 'fixture' },
+      ],
+    } });
+    if (pathname === '/api/agent/new') return route.fulfill({ json: { sessionId: 'credential-fixture', model } });
+    if (req.method() === 'GET') return route.fulfill({ json: { running: false } });
+    const command = req.postDataJSON();
+    if (command.type === 'set_model') {
+      selectedModel = command.modelId;
+      return route.fulfill({ json: { success: true, data: { provider: 'fixture', id: selectedModel } } });
+    }
+    if (command.type !== 'prompt') return route.fulfill({ json: { success: true, data: { commands: [] } } });
+    prompts.push({ ...command, modelId: selectedModel });
+    return route.fulfill(selectedModel === 'fixture-model'
+      ? { status: 500, json: { code: 'prompt_rejected', accepted: false, error: 'No API key found for the selected model.\n\nUse /login.' } }
+      : { status: 200, json: { success: true } });
+  });
+  await credentialsPage.goto(base + '/?credential-recovery');
+  const draft = '  保留这条消息\n第二行  ';
+  const draftEditor = credentialsPage.locator('textarea');
+  await draftEditor.fill(draft);
+  await credentialsPage.locator('.composer-send-button').click();
+  const failure = credentialsPage.getByRole('alert').filter({ hasText: '当前模型没有可用凭据。' });
+  await failure.waitFor();
+  assert.equal(await credentialsPage.getByTestId('message-count').textContent(), '0');
+  assert.equal(await draftEditor.inputValue(), draft);
+  await failure.getByRole('button', { name: '配置供应商' }).click();
+  await credentialsPage.getByText('settings-models', { exact: true }).waitFor();
+  assert.equal(await draftEditor.inputValue(), draft);
+  await failure.getByRole('button', { name: '切换模型' }).click();
+  await credentialsPage.getByRole('option', { name: /Alternate fixture model/ }).click();
+  await failure.waitFor({ state: 'hidden' });
+  assert.equal(await draftEditor.inputValue(), draft);
+  const retried = credentialsPage.waitForResponse(response => response.url().endsWith('/api/agent/credential-fixture') && response.request().postDataJSON()?.type === 'prompt');
+  await credentialsPage.locator('.composer-send-button').click();
+  assert.equal((await retried).status(), 200);
+  await credentialsPage.waitForFunction(() => document.querySelector('textarea').value === '');
+  assert.deepEqual(prompts.map(p => [p.message, p.modelId]), [[draft.trim(), 'fixture-model'], [draft.trim(), 'alternate']]);
+  assert.deepEqual(credentialErrors, []);
+  await credentialsPage.close();
+  console.log('PASS: credential recovery actions and preserved draft retry');
   for (const theme of ['light', 'dark']) for (const width of [1280, 390, 320]) {
     current = makeSession();
     const page = await browser.newPage({ viewport: { width, height: 760 }, hasTouch: width === 320, isMobile: width === 320, reducedMotion: 'reduce' });
@@ -86,6 +149,8 @@ try {
     await editor.fill('已经在写的新草稿');
     await page.getByRole('button', { name: '编辑待发送消息', exact: true }).click();
     await rows.waitFor({ state: 'hidden' });
+    // The queue update can hide the row before the async edit response restores the draft.
+    await page.waitForFunction(() => document.querySelector('textarea').value.includes('做完之后再检查一下测试'));
     assert.match(await editor.inputValue(), /做完之后再检查一下测试/); assert.match(await editor.inputValue(), /已经在写的新草稿/);
     await main.click(); await rows.waitFor();
     await editor.fill('这是第二条补充消息'); await main.click();

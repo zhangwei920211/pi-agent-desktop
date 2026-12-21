@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ChatInput } from '../components/ChatInput';
+import { useAgentSession } from '../hooks/useAgentSession';
 import { I18nProvider } from '../hooks/useI18n';
 
 function Fixture() {
@@ -41,4 +42,22 @@ function Fixture() {
     />
   </main></I18nProvider>;
 }
-createRoot(document.getElementById('root')).render(<Fixture />);
+function CredentialFixture() {
+  const input = useRef(null);
+  const [configured, setConfigured] = useState(false);
+  const session = useAgentSession({ session: null, newSessionCwd: '/fixture', newSessionDraftKey: 'credential-fixture', chatInputRef: input });
+  return <main style={{ maxWidth: 860, margin: 'auto', paddingTop: 200 }}>
+    {configured && <output>settings-models</output>}
+    <output data-testid="message-count">{session.messages.length}</output>
+    <ChatInput ref={input} draftKey="credential-fixture" isStreaming={session.agentRunning}
+      onAbort={session.handleAbort} onSend={session.handleSend}
+      missingModelCredentials={session.missingModelCredentials}
+      onConfigureProvider={() => setConfigured(true)}
+      model={session.displayModel}
+      modelList={session.modelList}
+      onModelChange={session.handleModelChange}
+    />
+  </main>;
+}
+const credentialCase = new URLSearchParams(window.location.search).has('credential-recovery');
+createRoot(document.getElementById('root')).render(credentialCase ? <I18nProvider><CredentialFixture /></I18nProvider> : <Fixture />);

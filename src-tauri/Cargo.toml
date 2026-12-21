@@ -1,6 +1,6 @@
 [package]
 name = "pi-agent-desktop"
-version = "0.9.0"
+version = "0.9.4"
 description = "Desktop shell for Pi Agent"
 authors = ["pi-agent-desktop contributors"]
 license = "MIT"
@@ -15,12 +15,30 @@ crate-type = ["staticlib", "cdylib", "lib"]
 tauri-build = { version = "2.5.5", features = [] }
 
 [dependencies]
+anyhow = "1"
 dunce = "1"
+encoding_rs = "0.8"
+fastembed = { version = "7.8.1", default-features = false, features = ["onnx", "ort-download-binaries-rustls-tls", "hf-hub-rustls-tls", "fancy-regex"] }
 getrandom = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+kreuzberg = { version = "4.10.4", features = ["pdf", "bundled-pdfium", "office", "excel", "html", "chunking"] }
 libc = "0.2"
+libchm = "0.3.1"
+petgraph = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.151"
+sha2 = "0.10"
+specta = { version = "=2.0.0-rc.22", features = ["derive"] }
+specta-typescript = "0.0.9"
+sqlite-vec = "0.1.6"
 tauri = { version = "2.10.2", features = ["tray-icon", "macos-private-api"] }
+tauri-specta = { version = "=2.0.0-rc.21", features = ["derive", "typescript"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "macros"] }
+toml = "0.8"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-clipboard-manager = "^2"
 tauri-plugin-dialog = "^2"
@@ -28,6 +46,10 @@ tauri-plugin-notification = "^2"
 tauri-plugin-process = "^2"
 tauri-plugin-updater = "^2"
 tauri-plugin-window-state = "^2"
+
+[dev-dependencies]
+tauri = { version = "2.10.2", features = ["test"] }
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 # A second launch (slow start, repeated icon clicks) must hand over to the
@@ -38,6 +60,24 @@ tauri-plugin-single-instance = "2"
 # Same versions wry already pulls in.
 webview2-com = "0.39"
 windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+    "Win32_System_Threading",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Accessibility",
+    "Win32_System_JobObjects",
+    "Win32_Security",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+winreg = "0.55"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # NSVisualEffectView behind the (transparent) webview: the sidebar material.

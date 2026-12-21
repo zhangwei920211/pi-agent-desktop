@@ -17,6 +17,7 @@ use std::os::windows::process::CommandExt as _;
 
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Url};
 
+pub mod honey;
 mod logging;
 mod native_prefs;
 mod shell;
@@ -43,6 +44,88 @@ use shell::{build_linux_tray, show_main_window};
 const DESKTOP_API_TOKEN_ENV: &str = "PI_DESKTOP_API_TOKEN";
 const DESKTOP_INSTANCE_ID_ENV: &str = "PI_DESKTOP_INSTANCE_ID";
 const DESKTOP_INSTANCE_ID_HEADER: &str = "x-pi-desktop-instance";
+const HONEY_APP_DATA_DIR_ENV: &str = "HONEY_APP_DATA_DIR";
+
+/// Resolves Honey's unified AppData root (`%APPDATA%\Honey` on Windows, `~/.local/share/honey` on POSIX).
+/// Honors a non-empty `override_dir` (`HONEY_APP_DATA_DIR`), else replaces a trailing
+/// `com.honey.desktop` bundle identifier segment with `Honey` (Windows) or `honey` (POSIX).
+pub(crate) fn resolve_honey_data_root_with_override(
+    app_data_dir: &Path,
+    override_dir: Option<&str>,
+) -> PathBuf {
+    if let Some(trimmed) = override_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(trimmed);
+    }
+    let target_segment = if cfg!(windows) { "Honey" } else { "honey" };
+    let is_bundle_id_leaf = app_data_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("com.honey.desktop"));
+    if is_bundle_id_leaf {
+        if let Some(parent) = app_data_dir.parent() {
+            return parent.join(target_segment);
+        }
+    }
+    app_data_dir.to_path_buf()
+}
+
+pub(crate) fn resolve_honey_data_root(app_data_dir: &Path) -> PathBuf {
+    let override_dir = env::var(HONEY_APP_DATA_DIR_ENV).ok();
+    resolve_honey_data_root_with_override(app_data_dir, override_dir.as_deref())
+}
+
+#[cfg(test)]
+mod honey_root_tests {
+    use super::resolve_honey_data_root_with_override;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn resolve_honey_data_root_replaces_bundle_id_and_honors_override() {
+        let override_path = resolve_honey_data_root_with_override(
+            Path::new("ignored/com.honey.desktop"),
+            Some("  D:/Custom/HoneyRoot  "),
+        );
+        assert_eq!(override_path, PathBuf::from("D:/Custom/HoneyRoot"));
+
+        if cfg!(windows) {
+            let win_default = resolve_honey_data_root_with_override(
+                Path::new(r"C:\Users\alice\AppData\Roaming\com.honey.desktop"),
+                Some("   "),
+            );
+            assert_eq!(
+                win_default,
+                PathBuf::from(r"C:\Users\alice\AppData\Roaming\Honey")
+            );
+
+            let win_already = resolve_honey_data_root_with_override(
+                Path::new(r"C:\Users\alice\AppData\Roaming\Honey"),
+                None,
+            );
+            assert_eq!(
+                win_already,
+                PathBuf::from(r"C:\Users\alice\AppData\Roaming\Honey")
+            );
+        } else {
+            let posix_default = resolve_honey_data_root_with_override(
+                Path::new("/home/alice/.local/share/com.honey.desktop"),
+                Some("   "),
+            );
+            assert_eq!(
+                posix_default,
+                PathBuf::from("/home/alice/.local/share/honey")
+            );
+
+            let posix_already = resolve_honey_data_root_with_override(
+                Path::new("/home/alice/.local/share/honey"),
+                None,
+            );
+            assert_eq!(
+                posix_already,
+                PathBuf::from("/home/alice/.local/share/honey")
+            );
+        }
+    }
+}
 #[cfg(not(feature = "custom-protocol"))]
 const DEV_SERVER_URL: &str = "http://127.0.0.1:30141";
 /// Preferred localhost port for the packaged Next server. Keeping this stable
@@ -77,6 +160,16 @@ const SERVER_START_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// the agent starts (tools, scripts) would inherit.
 #[cfg(feature = "custom-protocol")]
 const COMPILE_CACHE_DIR_ENV: &str = "PI_DESKTOP_COMPILE_CACHE_DIR";
+#[cfg(feature = "custom-protocol")]
+const PI_CODING_AGENT_DIR_ENV: &str = "PI_CODING_AGENT_DIR";
+#[cfg(feature = "custom-protocol")]
+const PI_CODING_AGENT_SESSION_DIR_ENV: &str = "PI_CODING_AGENT_SESSION_DIR";
+#[cfg(feature = "custom-protocol")]
+const PI_PACKAGE_DIR_ENV: &str = "PI_PACKAGE_DIR";
+#[cfg(feature = "custom-protocol")]
+const NODE_OPTIONS_ENV: &str = "NODE_OPTIONS";
+#[cfg(feature = "custom-protocol")]
+const HONEY_REQUIRE_ISOLATED_AGENT_DIR_ENV: &str = "HONEY_REQUIRE_ISOLATED_AGENT_DIR";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -125,7 +218,13 @@ fn explorer_compatible_path(path: &Path) -> PathBuf {
         let wide: Vec<u16> = simplified
             .as_os_str()
             .encode_wide()
-            .map(|unit| if unit == b'/' as u16 { b'\\' as u16 } else { unit })
+            .map(|unit| {
+                if unit == b'/' as u16 {
+                    b'\\' as u16
+                } else {
+                    unit
+                }
+            })
             .collect();
         PathBuf::from(OsString::from_wide(&wide))
     };
@@ -259,9 +358,85 @@ fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Extensions the default application would run rather than show. A link in a
+/// rendered answer offers "open with the default app", and the path comes from
+/// whatever the page holds, so launching a program stays an explicit choice:
+/// reveal it in the file manager, or "Open With" a named app.
+const LAUNCHABLE_EXTENSIONS: &[&str] = &[
+    // macOS bundles, scripts and installers.
+    "app",
+    "command",
+    "tool",
+    "terminal",
+    "workflow",
+    "action",
+    "scpt",
+    "applescript",
+    "pkg",
+    "mpkg",
+    // Windows programs, scripts, shortcuts and installers.
+    "exe",
+    "com",
+    "bat",
+    "cmd",
+    "msi",
+    "msp",
+    "scr",
+    "pif",
+    "cpl",
+    "hta",
+    "vbs",
+    "vbe",
+    "jse",
+    "wsf",
+    "wsh",
+    "ps1",
+    "psm1",
+    "lnk",
+    "reg",
+    "inf",
+    "url",
+    // Linux launchers and self-running packages.
+    "desktop",
+    "appimage",
+    "run",
+    // Java archives start a program on every platform with a JRE.
+    "jar",
+];
+
+/// Whether opening `path` with the default application would run it.
+fn is_launchable_path(path: &Path) -> bool {
+    let by_extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            LAUNCHABLE_EXTENSIONS
+                .iter()
+                .any(|launchable| launchable.eq_ignore_ascii_case(extension))
+        });
+    // Windows Script Host runs `.js` files; elsewhere they open in an editor.
+    #[cfg(target_os = "windows")]
+    let by_extension = by_extension
+        || path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("js"));
+    // Only the extension decides, never the mode bits: exFAT / FAT / NTFS
+    // volumes report every file as 0777, so an execute-bit check would refuse
+    // every PDF on a USB drive.
+    by_extension
+}
+
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
-    open_path_with_default_app(Path::new(&path))
+    let path = Path::new(&path);
+    if is_launchable_path(path) {
+        return Err(format!(
+            "Not opening a program with the default app: {}. Reveal it in the file manager instead.",
+            path.display()
+        ));
+    }
+    open_path_with_default_app(path)
 }
 
 /// Opens the app log directory (`desktop.log`, `server.log`) in the file
@@ -462,29 +637,63 @@ async fn open_path_with(path: String, app: String) -> Result<(), String> {
     }
 }
 
+/// Variables the server reads that users usually export from their shell
+/// profile. An app opened from Finder or the Dock is started by launchd and
+/// never sees that profile, so they are taken from the login shell along with
+/// `PATH` (#319: `GITHUB_TOKEN` lifts the release check's GitHub quota).
+const LOGIN_SHELL_FORWARDED_VARS: [&str; 2] = ["GITHUB_TOKEN", "GH_TOKEN"];
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LoginShellEnv {
+    path: Option<String>,
+    forwarded: Vec<(&'static str, String)>,
+}
+
+/// Reads `PATH` and [`LOGIN_SHELL_FORWARDED_VARS`] from `env` output. The last
+/// assignment wins, and empty values count as unset.
+#[cfg_attr(not(all(feature = "custom-protocol", unix)), allow(dead_code))]
+fn parse_login_shell_env(stdout: &str) -> LoginShellEnv {
+    let last = |name: &str| {
+        let prefix = format!("{name}=");
+        stdout
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .map(str::to_string)
+            .filter(|value| !value.is_empty())
+    };
+    LoginShellEnv {
+        path: last("PATH"),
+        forwarded: LOGIN_SHELL_FORWARDED_VARS
+            .iter()
+            .filter_map(|name| last(name).map(|value| (*name, value)))
+            .collect(),
+    }
+}
+
 #[cfg(all(feature = "custom-protocol", unix))]
-fn login_shell_path() -> Option<String> {
+fn login_shell_env() -> LoginShellEnv {
     let shell = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-    let output = Command::new(shell)
+    let Ok(output) = Command::new(shell)
         .args(["-l", "-c", "/usr/bin/env"])
         .output()
-        .ok()?;
+    else {
+        return LoginShellEnv::default();
+    };
     if !output.status.success() {
-        return None;
+        return LoginShellEnv::default();
     }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
-        .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix("PATH="))
-        .map(str::to_string)
-        .filter(|path| !path.is_empty())
+    parse_login_shell_env(&String::from_utf8_lossy(&output.stdout))
 }
 
 #[cfg(all(feature = "custom-protocol", windows))]
-fn login_shell_path() -> Option<String> {
-    env::var("PATH").ok().filter(|path| !path.is_empty())
+fn login_shell_env() -> LoginShellEnv {
+    // Windows GUI processes inherit the user's environment variables, so the
+    // forwarded variables already reach the server.
+    LoginShellEnv {
+        path: env::var("PATH").ok().filter(|path| !path.is_empty()),
+        forwarded: Vec::new(),
+    }
 }
 
 #[cfg(all(feature = "custom-protocol", target_os = "macos"))]
@@ -528,8 +737,7 @@ fn child_process_compatible_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(feature = "custom-protocol")]
-fn server_process_path(node_path: &Path) -> Option<std::ffi::OsString> {
-    let inherited = login_shell_path().unwrap_or_default();
+fn server_process_path(node_path: &Path, inherited: &str) -> Option<std::ffi::OsString> {
     let mut paths = vec![node_path.parent()?.to_path_buf()];
     paths.extend(env::split_paths(&inherited));
     env::join_paths(paths).ok()
@@ -590,8 +798,16 @@ fn response_has_instance_id(response: &[u8], expected_instance_id: &str) -> bool
 #[cfg(feature = "custom-protocol")]
 fn response_mismatch_reason(response: &[u8]) -> String {
     let text = String::from_utf8_lossy(response);
-    match text.lines().next().map(str::trim).filter(|line| !line.is_empty()) {
-        Some(status) => format!("unexpected response: {}", status.chars().take(80).collect::<String>()),
+    match text
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        Some(status) => format!(
+            "unexpected response: {}",
+            status.chars().take(80).collect::<String>()
+        ),
         None => "empty response".to_string(),
     }
 }
@@ -783,12 +999,101 @@ fn server_log_tail(log_path: &Path) -> String {
         return String::new();
     };
     let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-    if io::Seek::seek(&mut file, io::SeekFrom::Start(len.saturating_sub(TAIL_BYTES))).is_err() {
+    if io::Seek::seek(
+        &mut file,
+        io::SeekFrom::Start(len.saturating_sub(TAIL_BYTES)),
+    )
+    .is_err()
+    {
         return String::new();
     }
     let mut bytes = Vec::new();
     let _ = file.read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).trim().to_string()
+}
+
+#[cfg(feature = "custom-protocol")]
+fn resolve_honey_agent_dirs(app_data_dir: &Path) -> (PathBuf, PathBuf) {
+    let agent_dir = app_data_dir.join("pi-agent");
+    let sessions_dir = agent_dir.join("sessions");
+    (agent_dir, sessions_dir)
+}
+
+#[cfg(feature = "custom-protocol")]
+fn lexical_normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut stack: Vec<Component<'_>> = Vec::new();
+    for component in dunce::simplified(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(stack.last(), Some(Component::Normal(_))) {
+                    stack.pop();
+                } else if !matches!(
+                    stack.last(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    stack.push(component);
+                }
+            }
+            Component::Prefix(_) => {
+                stack.clear();
+                stack.push(component);
+            }
+            Component::RootDir => {
+                if !matches!(stack.last(), Some(Component::Prefix(_))) {
+                    stack.clear();
+                }
+                stack.push(component);
+            }
+            Component::Normal(_) => stack.push(component),
+        }
+    }
+    stack.into_iter().collect()
+}
+
+#[cfg(feature = "custom-protocol")]
+fn components_equal(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
+    #[cfg(windows)]
+    {
+        a.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+// Honey Route 1 isolation guard (keep in sync with `desktop/server-launcher.cjs`
+// and `scripts/desktop-dev.mjs`).
+#[cfg(feature = "custom-protocol")]
+fn is_inside_legacy_pi_dir(candidate: &Path, home_dir: &Path) -> bool {
+    let normalized_candidate = lexical_normalize_path(candidate);
+    let legacy_pi_dir = lexical_normalize_path(&home_dir.join(".pi"));
+    let cand_parts: Vec<_> = normalized_candidate.components().collect();
+    let pi_parts: Vec<_> = legacy_pi_dir.components().collect();
+
+    !pi_parts.is_empty()
+        && cand_parts.len() >= pi_parts.len()
+        && pi_parts
+            .iter()
+            .zip(cand_parts.iter())
+            .all(|(p, c)| components_equal(*p, *c))
+}
+
+#[cfg(feature = "custom-protocol")]
+fn apply_isolated_agent_env(command: &mut Command, agent_dir: &Path, sessions_dir: &Path) {
+    command
+        .env_remove(PI_CODING_AGENT_DIR_ENV)
+        .env_remove(PI_CODING_AGENT_SESSION_DIR_ENV)
+        .env_remove(PI_PACKAGE_DIR_ENV)
+        .env_remove(NODE_OPTIONS_ENV)
+        .env(PI_CODING_AGENT_DIR_ENV, agent_dir)
+        .env(PI_CODING_AGENT_SESSION_DIR_ENV, sessions_dir)
+        .env(HONEY_REQUIRE_ISOLATED_AGENT_DIR_ENV, "1");
 }
 
 #[cfg(feature = "custom-protocol")]
@@ -832,6 +1137,23 @@ fn start_packaged_server(
         .open(&log_path)?;
     let stderr = stdout.try_clone()?;
 
+    let raw_app_data_dir = child_process_compatible_path(&app.path().app_data_dir()?);
+    let app_data_dir = resolve_honey_data_root(&raw_app_data_dir);
+    let (agent_dir, sessions_dir) = resolve_honey_agent_dirs(&app_data_dir);
+    if let Ok(home_dir) = app.path().home_dir() {
+        if is_inside_legacy_pi_dir(&agent_dir, &home_dir) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Isolated PI_CODING_AGENT_DIR ({}) must not resolve inside ~/.pi",
+                    agent_dir.display()
+                ),
+            )
+            .into());
+        }
+    }
+    fs::create_dir_all(&sessions_dir)?;
+
     let port = choose_port(app)?;
     let mut command = Command::new(&node_path);
     if let Ok(cache_dir) = app.path().app_cache_dir() {
@@ -851,8 +1173,23 @@ fn start_packaged_server(
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
 
-    if let Some(path) = server_process_path(&node_path) {
+    apply_isolated_agent_env(&mut command, &agent_dir, &sessions_dir);
+    desktop_log(
+        app,
+        &format!("isolated PI_CODING_AGENT_DIR={}", agent_dir.display()),
+    );
+
+    let shell_env = login_shell_env();
+    if let Some(path) =
+        server_process_path(&node_path, shell_env.path.as_deref().unwrap_or_default())
+    {
         command.env("PATH", path);
+    }
+    // A value this process already has (launched from a terminal) wins.
+    for (name, value) in shell_env.forwarded {
+        if env::var_os(name).is_none_or(|current| current.is_empty()) {
+            command.env(name, value);
+        }
     }
 
     #[cfg(unix)]
@@ -868,11 +1205,15 @@ fn start_packaged_server(
     } else {
         SERVER_START_TIMEOUT
     };
-    if let Err(error) = wait_for_server(&mut child, address, desktop_instance_id, &log_path, timeout)
+    if let Err(error) =
+        wait_for_server(&mut child, address, desktop_instance_id, &log_path, timeout)
     {
         desktop_log(
             app,
-            &format!("server start failed: {error}\nserver.log tail:\n{}", server_log_tail(&log_path)),
+            &format!(
+                "server start failed: {error}\nserver.log tail:\n{}",
+                server_log_tail(&log_path)
+            ),
         );
         let server = DesktopServer::running(child);
         server.stop();
@@ -883,10 +1224,90 @@ fn start_packaged_server(
     Ok((url, DesktopServer::running(child)))
 }
 
+#[cfg(test)]
+mod launch_guard_tests {
+    use super::is_launchable_path;
+    use std::path::Path;
+
+    #[test]
+    fn programs_and_scripts_are_launchable() {
+        for name in [
+            "/tmp/x/Evil.app",
+            "/tmp/x/run.command",
+            "C:\\x\\setup.EXE",
+            "/tmp/x/a.bat",
+            "/tmp/x/a.ps1",
+            "/tmp/x/a.lnk",
+            "/tmp/x/a.desktop",
+            "/tmp/x/a.AppImage",
+            "/tmp/x/a.jar",
+            "/tmp/x/a.pkg",
+        ] {
+            assert!(is_launchable_path(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn documents_are_not_launchable() {
+        for name in [
+            "/tmp/x/notes.md",
+            "/tmp/x/report.pdf",
+            "/tmp/x/image.png",
+            "/tmp/x/page.html",
+            "/tmp/x/data.json",
+        ] {
+            assert!(!is_launchable_path(Path::new(name)), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_execute_bit_alone_does_not_block_a_document() {
+        // A removable drive reports every file as 0777.
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("pi-launch-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let document = dir.join("report.pdf");
+        std::fs::write(&document, "%PDF-1.4\n").unwrap();
+        std::fs::set_permissions(&document, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(!is_launchable_path(&document));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod login_shell_env_tests {
+    use super::{parse_login_shell_env, LoginShellEnv};
+
+    #[test]
+    fn reads_path_and_github_tokens_last_assignment_wins() {
+        let output = "HOME=/Users/me\nPATH=/usr/bin\nGITHUB_TOKEN=old\nPATH=/opt/homebrew/bin:/usr/bin\nGITHUB_TOKEN=ghp_new\nGH_TOKEN=gho_x\nOTHER_TOKEN=secret\n";
+        assert_eq!(
+            parse_login_shell_env(output),
+            LoginShellEnv {
+                path: Some("/opt/homebrew/bin:/usr/bin".into()),
+                forwarded: vec![
+                    ("GITHUB_TOKEN", "ghp_new".into()),
+                    ("GH_TOKEN", "gho_x".into())
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn empty_and_missing_values_are_not_forwarded() {
+        let env = parse_login_shell_env("PATH=\nGITHUB_TOKEN=\nMY_GITHUB_TOKEN=x\n");
+        assert_eq!(env, LoginShellEnv::default());
+    }
+}
+
 #[cfg(all(test, feature = "custom-protocol"))]
 mod tests {
     use super::shell::popup::PopupMenuEntry;
-    use super::{child_process_compatible_path, probe_server, response_has_instance_id, response_mismatch_reason};
+    use super::{
+        child_process_compatible_path, probe_server, response_has_instance_id,
+        response_mismatch_reason,
+    };
     use super::{logging::format_utc_millis, native_prefs::is_inline_frame_document};
 
     use std::path::{Path, PathBuf};
@@ -910,7 +1331,10 @@ mod tests {
             response_mismatch_reason(b"HTTP/1.1 503 Service Unavailable\r\nx: y\r\n\r\n"),
             "unexpected response: HTTP/1.1 503 Service Unavailable"
         );
-        assert!(!response_has_instance_id(b"HTTP/1.1 503 Service Unavailable\r\n\r\n", "id"));
+        assert!(!response_has_instance_id(
+            b"HTTP/1.1 503 Service Unavailable\r\n\r\n",
+            "id"
+        ));
     }
 
     #[test]
@@ -924,7 +1348,10 @@ mod tests {
         assert!(reason.starts_with("no response within"), "{reason}");
 
         // Nothing listening: the port is closed again by the time we probe.
-        let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap();
+        let closed = TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap();
         let reason = probe_server(closed, "id", wait, wait).unwrap_err();
         assert!(reason.starts_with("connect failed"), "{reason}");
     }
@@ -1009,7 +1436,12 @@ mod tests {
         let apps = apps.unwrap();
         for app in apps.as_array().expect("an array of apps") {
             let path = app["path"].as_str().expect("path");
-            for office in ["Microsoft Word.app", "Microsoft Excel.app", "Numbers.app", "Notes.app"] {
+            for office in [
+                "Microsoft Word.app",
+                "Microsoft Excel.app",
+                "Numbers.app",
+                "Notes.app",
+            ] {
                 assert!(!path.ends_with(office), "{path} only claims generic text");
             }
         }
@@ -1050,9 +1482,7 @@ mod tests {
     #[test]
     fn normalizes_windows_paths_for_explorer() {
         assert_eq!(
-            super::explorer_compatible_path(Path::new(
-                "C:/Projects/demo/docs/readme.md"
-            )),
+            super::explorer_compatible_path(Path::new("C:/Projects/demo/docs/readme.md")),
             PathBuf::from(r"C:\Projects\demo\docs\readme.md")
         );
         assert_eq!(
@@ -1102,6 +1532,86 @@ mod tests {
         assert!(!response_has_instance_id(wrong, expected));
         assert!(!response_has_instance_id(body_spoof, expected));
     }
+
+    #[test]
+    fn honey_agent_env_strips_inherited_vars_and_injects_isolated_dirs() {
+        let app_data = PathBuf::from(if cfg!(windows) {
+            r"C:\Users\alice\AppData\Roaming\Honey"
+        } else {
+            "/home/alice/.local/share/honey"
+        });
+        let (agent_dir, sessions_dir) = super::resolve_honey_agent_dirs(&app_data);
+
+        let mut command = std::process::Command::new("node");
+        command
+            .env("PI_CODING_AGENT_DIR", r"C:\Users\alice\.pi\agent")
+            .env("PI_CODING_AGENT_SESSION_DIR", "legacy-session")
+            .env("PI_PACKAGE_DIR", "legacy-pkg")
+            .env("NODE_OPTIONS", "--inspect");
+
+        super::apply_isolated_agent_env(&mut command, &agent_dir, &sessions_dir);
+
+        let envs: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(|val| val.to_os_string())))
+            .collect();
+
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("PI_PACKAGE_DIR")),
+            Some(&None)
+        );
+        assert_eq!(envs.get(std::ffi::OsStr::new("NODE_OPTIONS")), Some(&None));
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("PI_CODING_AGENT_DIR")),
+            Some(&Some(agent_dir.as_os_str().to_os_string()))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("PI_CODING_AGENT_SESSION_DIR")),
+            Some(&Some(sessions_dir.as_os_str().to_os_string()))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("HONEY_REQUIRE_ISOLATED_AGENT_DIR")),
+            Some(&Some(std::ffi::OsString::from("1")))
+        );
+    }
+
+    #[test]
+    fn legacy_pi_dir_guard_blocks_dot_pi_and_allows_honey_dir() {
+        let home = PathBuf::from(if cfg!(windows) {
+            r"C:\Users\alice"
+        } else {
+            "/home/alice"
+        });
+
+        assert!(super::is_inside_legacy_pi_dir(&home.join(".pi"), &home));
+        assert!(super::is_inside_legacy_pi_dir(
+            &home.join(".pi").join("agent"),
+            &home
+        ));
+        assert!(super::is_inside_legacy_pi_dir(
+            &home.join("foo").join("..").join(".pi").join("agent"),
+            &home
+        ));
+        if cfg!(windows) {
+            assert!(super::is_inside_legacy_pi_dir(
+                &home.join(".PI").join("Agent"),
+                &home
+            ));
+            assert!(!super::is_inside_legacy_pi_dir(
+                Path::new(r"C:\Users\alice\AppData\Roaming\Honey\pi-agent"),
+                &home
+            ));
+        } else {
+            assert!(!super::is_inside_legacy_pi_dir(
+                Path::new("/home/alice/.local/share/honey/pi-agent"),
+                &home
+            ));
+        }
+        assert!(!super::is_inside_legacy_pi_dir(
+            &home.join(".pi-backup"),
+            &home
+        ));
+    }
 }
 
 /// The server never came up. Log it and quit cleanly. A manual launch also
@@ -1117,9 +1627,9 @@ fn report_startup_failure(app: &AppHandle, error: &str) {
     let handle = app.clone();
     app.dialog()
         .message(format!(
-            "Pi Agent could not start its background service.\n\n{error}\n\nOpening the app again retries."
+            "Honey could not start its background service.\n\n{error}\n\nOpening the app again retries."
         ))
-        .title("Pi Agent")
+        .title("Honey")
         .kind(MessageDialogKind::Error)
         .show(move |_| handle.exit(1));
 }
@@ -1165,7 +1675,7 @@ fn instance_lock_path() -> Option<PathBuf> {
                 .filter(|value| !value.is_empty())
                 .map(|value| PathBuf::from(value).join(".config"))
         });
-    base.map(|value| value.join("com.abcwyc.pi-agent").join("pi-agent.lock"))
+    base.map(|value| value.join("com.honey.desktop").join("honey.lock"))
 }
 
 #[cfg(target_os = "linux")]
@@ -1190,6 +1700,8 @@ fn read_lock_pid(path: &Path) -> Option<i32> {
 #[cfg(target_os = "linux")]
 fn focus_existing_instance(path: &Path) -> bool {
     if let Some(pid) = read_lock_pid(path) {
+        // SAFETY: `pid` is a validated positive PID verified by `process_is_our_app(pid)`;
+        // signal `0` performs only a POSIX existence/permission check without delivering a signal.
         if process_is_our_app(pid) && unsafe { libc::kill(pid, 0) } == 0 {
             // The primary's focus monitor polls this file (see
             // `spawn_focus_monitor`); the secondary never signals it.
@@ -1235,7 +1747,11 @@ fn ensure_single_instance() -> bool {
     // never displaced by a mistaken cleanup.
     if path.exists() {
         let owner_live = read_lock_pid(&path)
-            .map(|pid| process_is_our_app(pid) && unsafe { libc::kill(pid, 0) } == 0)
+            .map(|pid| {
+                // SAFETY: `pid` is a validated positive PID verified by `process_is_our_app(pid)`;
+                // signal `0` performs only a liveness probe without sending a signal.
+                process_is_our_app(pid) && unsafe { libc::kill(pid, 0) } == 0
+            })
             .unwrap_or(false);
         if !owner_live {
             let _ = fs::remove_file(&path);
@@ -1289,10 +1805,76 @@ fn spawn_focus_monitor(app: AppHandle) {
     });
 }
 
+/// Headless stdio JSON-RPC entry point. Builds a real [`HoneyState`] rooted at
+/// the resolved Honey app-data dir (no Tauri webview involved), then hands off
+/// to [`honey::stdio_shell::run_stdio_loop`]. Any startup error is reported as
+/// a single JSON-RPC error line on stdout before exiting, so headless callers
+/// get a machine-readable failure instead of a silent hang.
+fn run_stdio_headless() {
+    use std::sync::Arc;
+
+    // Resolve the same app-data root the Tauri path uses, so state persisted
+    // by the GUI (db, adapters.toml, model cache) is visible to stdio callers.
+    let app_data_dir = if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Honey")
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("honey")
+    };
+
+    let clock = crate::honey::error::SystemClock::arc();
+    let honey_state = match crate::honey::HoneyState::open(app_data_dir.clone(), clock, None) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            // Emit a single JSON-RPC error so the headless caller can parse it.
+            let resp = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32000, "message": format!("HoneyState::open failed: {e}") }
+            });
+            let _ = writeln!(
+                std::io::stdout(),
+                "{}",
+                serde_json::to_string(&resp).unwrap_or_default()
+            );
+            std::process::exit(1);
+        }
+    };
+
+    if let Err(e) = crate::honey::stdio_shell::run_stdio_loop(honey_state) {
+        let resp = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": { "code": -32000, "message": format!("stdio loop error: {e}") }
+        });
+        let _ = writeln!(
+            std::io::stdout(),
+            "{}",
+            serde_json::to_string(&resp).unwrap_or_default()
+        );
+        std::process::exit(1);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     mark_process_start();
     install_panic_hook();
+
+    // Headless stdio JSON-RPC mode: `pi-agent-desktop.exe --stdio` runs the
+    // newline-delimited JSON-RPC loop on stdin/stdout instead of launching the
+    // Tauri webview. This is the mainstream-harness seam (ACP / OpenHands SDK
+    // style) that lets CI, editors, or external agents drive Honey without a GUI.
+    // See `honey::stdio_shell` for the protocol contract and the method list.
+    if std::env::args().any(|arg| arg == "--stdio") {
+        run_stdio_headless();
+        return;
+    }
 
     // Become the single instance (Linux). If another live instance owns the
     // lock, focus it and exit without starting a second server/window.
@@ -1367,7 +1949,7 @@ pub fn run() {
             };
             let Some(action) = action else { return };
             if let Err(error) = app.emit("pi-agent-menu-action", action) {
-                eprintln!("Pi Agent menu action failed: {error}");
+                desktop_log(app, &format!("Pi Agent menu action failed: {error}"));
             }
         })
         .manage(CloseQuits(Mutex::new(false)))
@@ -1388,9 +1970,125 @@ pub fn run() {
             app_ready,
             window_painted,
             set_ui_theme,
-            clear_app_cache
+            clear_app_cache,
+            honey::honey_foundation_info,
+            honey::honey_sidecar_health,
+            honey::honey_list_adapters,
+            honey::honey_check_adapter_health,
+            honey::honey_update_adapter_config,
+            honey::honey_scan_installed_software,
+            honey::honey_enqueue_onboarding_software,
+            honey::honey_get_onboarding_state,
+            honey::honey_advance_or_pause_onboarding,
+            honey::honey_run_builtin_interface_probes,
+            honey::honey_submit_live_probe_draft,
+            honey::honey_execute_approved_live_probe,
+            honey::honey_decide_interface_adoption,
+            honey::honey_register_community_script,
+            honey::honey_decide_community_script_adoption,
+            honey::honey_confirm_launch_instruction,
+            honey::honey_preregister_window_regions,
+            honey::honey_save_calibrated_regions,
+            honey::honey_list_window_structures,
+            honey::honey_traverse_and_index_tree,
+            honey::honey_solidify_capability_script,
+            honey::honey_list_capability_scripts,
+            honey::honey_dispatch_capability_script,
+            honey::honey_get_capability_ledger,
+            honey::honey_annotate_ledger_entry,
+            honey::honey_export_capability_ledger,
+            honey::honey_clear_software_bundle,
+            honey::honey_export_software_bundle,
+            honey::honey_start_cross_scan,
+            honey::honey_cancel_cross_scan,
+            honey::honey_crawl_software_uia,
+            honey::honey_register_software,
+            honey::honey_list_software,
+            honey::honey_set_practice_dir,
+            honey::honey_complete_software_init,
+            honey::honey_scan_local_docs,
+            honey::honey_ingest_local_docs,
+            honey::honey_search_doc_chunks,
+            honey::honey_fetch_web_doc_via_adapter,
+            honey::honey_upsert_capability_tree,
+            honey::honey_query_capabilities,
+            honey::honey_get_software_coverage_stats,
+            honey::honey_list_engines,
+            honey::honey_check_engine_health,
+            honey::honey_get_routing_settings,
+            honey::honey_update_routing_settings,
+            honey::honey_explain_route,
+            honey::honey_get_input_status,
+            honey::honey_emergency_stop,
+            honey::honey_resume_input,
+            honey::honey_picker_ready,
+            honey::honey_open_region_picker,
+            honey::honey_confirm_region_selection,
+            honey::honey_confirm_logical_region_selection,
+            honey::honey_close_region_picker,
+            honey::honey_clear_region_lock,
+            honey::honey_get_active_region_lock,
+            honey::honey_capture_region_snapshot,
+            honey::honey_inspect_region_uia,
+            honey::honey_issue_impulse_consent_token,
+            honey::honey_execute_guarded_action,
+            honey::honey_read_capture_preview,
+            honey::honey_invoke_ecosystem_bridge,
+            honey::honey_create_workflow_draft,
+            honey::honey_update_workflow_step,
+            honey::honey_add_workflow_step,
+            honey::honey_delete_workflow_step,
+            honey::honey_reorder_workflow_steps,
+            honey::honey_solidify_workflow,
+            honey::honey_list_workflows,
+            honey::honey_get_workflow_detail,
+            honey::honey_rebind_workflow_region,
+            honey::honey_replay_workflow,
+            honey::honey_resume_replay,
+            honey::honey_replay_status,
+            honey::honey_get_replay_run,
+            honey::honey_cancel_replay,
+            honey::honey_reset_circuit,
+            honey::honey_list_audit_events
         ])
         .setup(move |app| {
+            let raw_app_data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("com.honey.desktop"));
+            let honey_app_data_dir = resolve_honey_data_root(&raw_app_data_dir);
+            let honey_resource_dir = app.path().resource_dir().ok();
+            let honey_state = match honey::HoneyState::open(
+                honey_app_data_dir.clone(),
+                honey::error::SystemClock::arc(),
+                honey_resource_dir,
+            ) {
+                Ok(state) => state,
+                Err(err) => {
+                    desktop_log(
+                        app.handle(),
+                        &format!(
+                            "honey state init failed at {}, using in-memory fallback: {err}",
+                            honey_app_data_dir.display()
+                        ),
+                    );
+                    honey::HoneyState::in_memory(
+                        honey_app_data_dir,
+                        honey::error::SystemClock::arc(),
+                    )?
+                }
+            };
+            if honey_state.db().db_path().is_some() {
+                if let Err(err) = honey_state.onboarding().recover() {
+                    desktop_log(
+                        app.handle(),
+                        &format!("Honey onboarding recovery failed: {err}"),
+                    );
+                }
+            }
+            app.manage(honey_state);
+            #[cfg(windows)]
+            honey::input_arbiter::watch(app.handle().clone());
             desktop_log(
                 app.handle(),
                 &format!(
@@ -1477,7 +2175,27 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == honey::region_picker::REGION_PICKER_WINDOW_LABEL {
+                match event {
+                    tauri::WindowEvent::Focused(true) => {
+                        desktop_log(window.app_handle(), "Honey picker focused")
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        desktop_log(window.app_handle(), "Honey picker destroyed")
+                    }
+                    _ => {}
+                }
+            }
             if window.label() == WINDOW_LABEL {
+                if matches!(
+                    event,
+                    tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }
+                ) {
+                    let handle = window.app_handle().clone();
+                    std::thread::spawn(move || {
+                        honey::region_picker::close_region_picker_window(&handle)
+                    });
+                }
                 if let tauri::WindowEvent::Destroyed = event {
                     shell::on_main_window_destroyed(window.app_handle());
                 }
@@ -1508,7 +2226,13 @@ pub fn run() {
             api.prevent_exit();
         }
         RunEvent::Exit => {
+            honey::input_arbiter::stop(app_handle);
             desktop_log(app_handle, "exit");
+            if let Some(honey_state) = app_handle.try_state::<honey::HoneyState>() {
+                if let Err(err) = honey_state.sidecar().shutdown_all() {
+                    desktop_log(app_handle, &format!("honey sidecar shutdown error: {err}"));
+                }
+            }
             #[cfg(target_os = "linux")]
             remove_instance_lock();
             if let Some(server) = app_handle.try_state::<DesktopServer>() {

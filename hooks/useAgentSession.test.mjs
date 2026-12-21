@@ -68,8 +68,9 @@ test("a rejected submission preserves a different run reported by the server", (
   );
 
   assert.match(reconcileSource, /sessionIdRef\.current !== sid/);
-  assert.match(reconcileSource, /if \(busy\) \{[\s\S]*?sdkAgentActiveRef\.current = Boolean\(state\.isStreaming\)/);
-  assert.match(reconcileSource, /rpcPromptPendingRef\.current = Boolean\(state\.isPromptRunning\)/);
+  assert.match(reconcileSource, /const activity = readAgentRunActivity\(data\);/);
+  assert.match(reconcileSource, /if \(activity\.busy && state\) \{[\s\S]*?sdkAgentActiveRef\.current = activity\.runActive/);
+  assert.match(reconcileSource, /rpcPromptPendingRef\.current = activity\.promptPending/);
   assert.match(reconcileSource, /if \(!agentRunningRef\.current\) return;[\s\S]*?finishPromptWithoutStream/);
 });
 
@@ -263,7 +264,7 @@ test("the selector prefers the live wrapper model over persisted response metada
   assert.match(source, /model\?: \{ provider: string; id: string \}/);
   assert.match(source, /const currentModel = currentModelOverride \?\? liveModel \?\? data\?\.context\.model \?\? pendingModel \?\? null/);
   assert.match(source, /syncLiveModel\(liveState\)/);
-  assert.match(source, /syncLiveModel\(state\);[\s\S]*?const busy = data\.running/);
+  assert.match(source, /syncLiveModel\(state\);[\s\S]*?const activity = readAgentRunActivity\(data\)/);
 });
 
 test("existing-session prompts rely on the persisted tool selection", () => {
@@ -486,7 +487,11 @@ test("keeps one reducer-owned assistant partial and consumes Pi JSON deltas", ()
   assert.match(source, /streamReducer,[\s\S]*type ClientAssistantMessageEvent/);
   assert.doesNotMatch(source, /streamingMessageRef/);
   assert.match(connectedSource, /dispatch\(\{ type: "end" \}\)/);
-  assert.match(connectedSource, /event\.isStreaming === true/);
+  // The server's runState through readConnectedRunActivity(): a run marks the page running, a
+  // compaction outside one only shows compacting.
+  assert.match(connectedSource, /const activity = readConnectedRunActivity\(/);
+  assert.match(connectedSource, /if \(activity\.promptActive\) \{/);
+  assert.match(connectedSource, /if \(activity\.known\) setIsCompacting\(activity\.compacting\)/);
   assert.match(connectedSource, /agentRunningRef\.current = true/);
   assert.match(streamSource, /msg\?\.role === "assistant"[\s\S]*dispatch\(\{ type: "snapshot", message: msg \}\)/);
   assert.match(streamSource, /event\.assistantMessageEvent as ClientAssistantMessageEvent/);
@@ -877,4 +882,18 @@ test("the model list is requested after the session's opening read, with a bound
   assert.match(modelsSource, /const openLoad = sessionOpenLoadRef\.current;/);
   assert.match(modelsSource, /Promise\.race\(\[openLoad\.catch\(\(\) => \{\}\), delay\(MODELS_AFTER_SESSION_MAX_WAIT_MS\)\]\)/);
   assert.ok(modelsSource.indexOf("Promise.race") < modelsSource.indexOf("await loadModels(controller.signal)"));
+});
+
+test("the session load has a deadline and re-seeds a run already streaming", () => {
+  // A hung first attempt left "loading session" on screen forever; fetchWithRetry
+  // abandons it and retries once, but only while the session is still the current one.
+  const loadSource = source.slice(
+    source.indexOf("  const loadSession = useCallback"),
+    source.indexOf("  const loadContext = useCallback"),
+  );
+  assert.match(loadSource, /await fetchWithRetry\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\?\$\{params\}`, \{\s*shouldRetry: isCurrent,/);
+  assert.doesNotMatch(loadSource, /await fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\?/);
+  // Opening a session mid-run (or refreshing the page) must show the partial
+  // output the wrapper holds in memory, not an empty bubble until the next delta.
+  assert.match(loadSource, /if \(agentState\.running && liveState\?\.isStreaming\) \{\s*seedStreamingSnapshot\(liveState\.streamingMessage\);/);
 });

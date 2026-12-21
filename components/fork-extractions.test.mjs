@@ -411,6 +411,17 @@ const FORK_FEATURES = [
     markers: ["ArtifactsSidebarRow", "onOpenArtifacts"],
   },
   {
+    name: "Honey entry in the sidebar",
+    file: "components/SessionSidebar.tsx",
+    markers: ["HoneySidebarRow", "onOpenHoney", "honeyDisabled"],
+  },
+  {
+    name: "Honey workspace in AppShell",
+    file: "components/AppShell.tsx",
+    markers: ["<HoneyWorkspace", "onOpenHoney", "honeyReplayNavigationLocked"],
+    forbiddenMarkers: ["honey-toggle-btn"],
+  },
+  {
     name: "Artifacts page in AppShell",
     file: "components/AppShell.tsx",
     // Shares `?view=` with Scheduled; "Show in conversation" reuses the search

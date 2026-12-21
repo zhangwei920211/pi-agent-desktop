@@ -6,6 +6,8 @@ import {
   type SyntaxHighlighterProps,
 } from "react-syntax-highlighter";
 import { SyntaxHighlighter } from "@/lib/syntax-highlighting";
+import { usePrismLanguage } from "@/hooks/usePrismLanguages";
+import { fileLanguage, prismLanguageName } from "@/lib/prism-languages";
 import { calmCodeTheme } from "@/lib/code-theme";
 import ReactMarkdown from "react-markdown";
 import {
@@ -64,7 +66,6 @@ interface Props {
 
 interface FileData {
   content: string;
-  language: string;
   size: number;
   nextOffset: number;
   truncated: boolean;
@@ -1457,20 +1458,25 @@ function TextFileViewer({
     }
   }, [requestedInitialDisplayMode, hasGitDiff, updateDisplayMode]);
 
+  // The file's own path names its language (lib/prism-languages.ts); the files
+  // API sends none, so code fences and this view share one table (#307).
+  const language = data ? fileLanguage(filePath) : "text";
+
   const markdownPreview = useMemo(
-    () => (data?.language === "markdown" ? normalizeDisplayMath(data.content) : ""),
-    [data],
+    () => (data && language === "markdown" ? normalizeDisplayMath(data.content) : ""),
+    [data, language],
   );
 
   const frontmatter = useMemo(
-    () => (data?.language === "markdown" ? parseFrontmatter(data.content) : null),
-    [data],
+    () => (data && language === "markdown" ? parseFrontmatter(data.content) : null),
+    [data, language],
   );
 
   const viewerContent = data?.content ?? "";
   const sourceLines = useMemo(() => viewerContent.split("\n"), [viewerContent]);
-  const language = data?.language ?? "text";
   const isBinary = data?.binary === true;
+  // Plain text needs no Prism language; any other file loads its own once.
+  const prismReady = usePrismLanguage(language, Boolean(data) && !isBinary && language !== "text");
   const isDelimitedTable = !isBinary && isDelimitedTablePath(filePath);
   const isHtml = !isBinary && language === "html";
   const isMarkdown = !isBinary && language === "markdown";
@@ -1503,7 +1509,7 @@ function TextFileViewer({
     () => (
       <SyntaxHighlighter
         className={wrapLines ? "file-source-view is-wrapped" : "file-source-view"}
-        language={language === "text" ? "plaintext" : language}
+        language={prismLanguageName(language)}
         style={calmCodeTheme}
         showLineNumbers
         lineNumberStyle={wrapLines ? FILE_LINE_NUMBER_STYLE : FILE_PINNED_LINE_NUMBER_STYLE}
@@ -1532,7 +1538,9 @@ function TextFileViewer({
         {viewerContent}
       </SyntaxHighlighter>
     ),
-    [language, targetLines, viewerContent, wrapLines],
+    // prismReady re-highlights the cached tree once the language has loaded.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [language, prismReady, targetLines, viewerContent, wrapLines],
   );
   const lightweightSourceLines = useMemo(
     () => useLightweightSource ? sourceLines.map((line, lineIndex) => (

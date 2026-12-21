@@ -59,6 +59,8 @@ fn terminate_process_tree(mut child: Child) {
     #[cfg(unix)]
     {
         let pid = child.id();
+        // SAFETY: `pid` is a live child PID spawned into its own process group (`setpgid(0, 0)`)
+        // and not yet reaped (`wait`), so signaling `-pid` targets only that server process group.
         unsafe {
             // The Node server owns its process group, so this also stops any
             // agent/tool subprocesses that are active when the App quits.
@@ -82,6 +84,8 @@ fn terminate_process_tree(mut child: Child) {
                 }
             }
 
+            // SAFETY: `try_wait()` has not yet reaped `child`, so PGID `-(pid as i32)` remains valid
+            // and uniquely identifies the server process group we spawned.
             unsafe {
                 libc::kill(-(pid as i32), libc::SIGKILL);
             }

@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { load } from "js-yaml";
+import { EXPECTED_NODE_MAJOR } from "./prepare-desktop.mjs";
 
 const readText = async (...args) => (await readFile(...args)).replace(/\r\n/g, "\n");
 
@@ -66,7 +68,7 @@ test("npm test covers every test directory, recursively", async () => {
   // fork-owned tests under components/desktop/.
   const pkg = JSON.parse(await readText(join(root, "package.json"), "utf8"));
   assert.doesNotMatch(pkg.scripts.test, /'[^']*\.test\.mjs'/, "Windows cmd passes single quotes literally, silently running zero tests");
-  for (const dir of ["app", "lib", "scripts", "components", "hooks", "relay", "relay-shell"]) {
+  for (const dir of ["app", "lib", "scripts", "components", "hooks", "evals", "relay", "relay-shell", "telemetry-server"]) {
     assert.match(
       pkg.scripts.test,
       new RegExp(`${dir}/\\*\\*/\\*\\.test\\.mjs`),
@@ -82,11 +84,11 @@ test("no test file is left out of npm test", async () => {
     .split("\n")
     .filter(Boolean);
 
-  const covered = tracked.filter((file) => /^(app|lib|scripts|components|hooks|relay|relay-shell|public)\//.test(file));
+  const covered = tracked.filter((file) => /^(app|lib|scripts|components|hooks|evals|relay|relay-shell|telemetry-server|public)\//.test(file));
   assert.deepEqual(
     tracked.filter((file) => !covered.includes(file)),
     [],
-    "a .test.mjs file lives outside app/, lib/, scripts/, components/, hooks/, relay/, relay-shell/ and public/ — extend npm test",
+    "a .test.mjs file lives outside app/, lib/, scripts/, components/, hooks/, evals/, relay/, relay-shell/, telemetry-server/ and public/ — extend npm test",
   );
 });
 
@@ -248,6 +250,39 @@ test("the Windows debug workflow cannot release or sign anything", async () => {
   assert.match(workflow, /trace-stray-scandir\.cjs/);
 });
 
+test("current Linux and Windows staging jobs install dependencies and stage with the required Node major", async () => {
+  const stagingJobs = {
+    "ci.yml": "desktop-payload",
+    "desktop-test-build.yml": "build",
+    "release.yml": "build",
+    "windows-build-debug.yml": "diagnose",
+  };
+
+  for (const [workflowName, job] of Object.entries(stagingJobs)) {
+    const workflow = load(await readText(join(root, ".github", "workflows", workflowName), "utf8"));
+    const label = `${workflowName}:${job}`;
+    const { steps, strategy } = workflow.jobs[job];
+    const stageIndex = steps.findIndex(({ run }) => run === "npm run desktop:prepare");
+    const installIndex = steps.findIndex(({ run }) => run === "npm ci");
+    const setupIndex = steps.slice(0, stageIndex).findLastIndex(({ uses }) => uses?.startsWith("actions/setup-node@"));
+    assert.ok(setupIndex >= 0 && setupIndex < installIndex && installIndex < stageIndex,
+      `${label}: set up Node before installing dependencies and staging`);
+    const nodeVersion = steps[setupIndex].with["node-version"];
+    const matrix = strategy?.matrix;
+    if (!matrix?.include) {
+      assert.equal(String(nodeVersion), String(EXPECTED_NODE_MAJOR), label);
+      continue;
+    }
+
+    assert.equal(nodeVersion, "${{ matrix.node_version || '" + EXPECTED_NODE_MAJOR + "' }}", label);
+    for (const { runner, node_version } of matrix.include) {
+      // Keep macOS from bundling a runtime that no longer supports macOS 11.
+      assert.equal(Number(node_version || EXPECTED_NODE_MAJOR),
+        runner.startsWith("macos-") ? 22 : EXPECTED_NODE_MAJOR, `${label}:${runner}`);
+    }
+  }
+});
+
 test("desktop staging ships node-pty native prebuilds with executable helpers", async () => {
   const prepareSource = await readText(new URL("./prepare-desktop.mjs", import.meta.url), "utf8");
   // Next's tracer cannot follow node-pty's runtime-computed prebuilds path;
@@ -335,6 +370,9 @@ test("the Intel backfill only adds to a published release", async () => {
   assert.match(workflow, /on:\s*\n\s*workflow_dispatch:/);
   // Builds the release's own source, signed with the release key.
   assert.match(workflow, /ref: v\$\{\{ inputs\.version \}\}/);
+  // Historical tags use their own staging script and still target macOS 11.
+  const nodeSetup = load(workflow).jobs.build.steps.find(({ uses }) => uses?.startsWith("actions/setup-node@"));
+  assert.equal(String(nodeSetup.with["node-version"]), "22");
   assert.match(workflow, /test "\$\(node -p "require\('\.\/src-tauri\/pi-agent-desktop-package\.json'\)\.version"\)" = "\$VERSION"/);
   assert.match(workflow, /TAURI_SIGNING_PRIVATE_KEY: \$\{\{ secrets\.TAURI_SIGNING_PRIVATE_KEY \}\}/);
   assert.match(workflow, /architecture: x64/);

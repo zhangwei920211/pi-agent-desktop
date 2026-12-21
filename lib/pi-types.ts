@@ -43,6 +43,7 @@ export interface NavigateTreeResult {
 }
 
 export interface SessionStatsInfo {
+  taskTrace?: import("./task-governance").TraceSnapshot;
   sessionFile?: string;
   sessionId: string;
   sessionName?: string;

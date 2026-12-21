@@ -1,12 +1,14 @@
-import { access, chmod, copyFile, cp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
-import { constants, existsSync, rmSync } from "node:fs";
+import { access, chmod, copyFile, cp, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { constants, existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stageHoneyEngines } from "./stage-honey-engines.mjs";
 import { desktopTargetTriple } from "./desktop-platform.mjs";
 import { assertPayloadClean, findLocalConfigDirs, pruneLocalConfig } from "./packaged-payload.mjs";
 import { piPackageDirNames } from "./pi-packages.mjs";
+import { switchSdkToBundle } from "./sdk-bundle.mjs";
 import { dedupeNestedPackages, externalPackageSpecifiers, findNestedPiScopePackages, stageCompletePackage, stageResolvedClosure } from "./stage-package.mjs";
 
 const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -16,6 +18,49 @@ const tauriTargetDir = join(rootDir, "src-tauri", "target");
 const serverResourcesDir = join(rootDir, "src-tauri", "resources", "server");
 const serverHelperDir = join(rootDir, "src-tauri", "resources", "Pi Agent Server.app");
 const nodeResourcesDir = join(rootDir, "src-tauri", "resources", "node");
+const binResourcesDir = join(rootDir, "src-tauri", "resources", "bin");
+
+export const HONEY_CUA_DRIVER_PATH_ENV = "HONEY_CUA_DRIVER_PATH";
+
+export const EXPECTED_NODE_MAJOR = 24;
+export const EXPECTED_NODE_MODULE_VERSION = 137;
+
+function hasCompiledNodeBinding(dir) {
+  try {
+    return readdirSync(dir).some((entry) => entry.endsWith(".node"));
+  } catch {
+    return false;
+  }
+}
+
+export function assertNodePtyAbiCompatible({
+  nodeVersion = process.versions.node,
+  modulesVersion = process.versions.modules,
+  platform = process.platform,
+  arch = process.arch,
+  ptyPackageDir,
+} = {}) {
+  const nodeMajor = Number.parseInt(String(nodeVersion).split(".")[0], 10);
+  const abi = Number.parseInt(String(modulesVersion), 10);
+  if (nodeMajor !== EXPECTED_NODE_MAJOR || abi !== EXPECTED_NODE_MODULE_VERSION) {
+    throw new Error(
+      `Incompatible Node.js runtime v${nodeVersion} (NODE_MODULE_VERSION=${modulesVersion}): Honey requires Node ${EXPECTED_NODE_MAJOR} LTS (NODE_MODULE_VERSION=${EXPECTED_NODE_MODULE_VERSION}) for node-pty prebuild ABI alignment.`,
+    );
+  }
+
+  const targetPrebuild = `${platform}-${arch}`;
+  if (ptyPackageDir) {
+    const prebuildDir = join(ptyPackageDir, "prebuilds", targetPrebuild);
+    const releaseBuildDir = join(ptyPackageDir, "build", "Release");
+    if (!hasCompiledNodeBinding(prebuildDir) && !hasCompiledNodeBinding(releaseBuildDir)) {
+      throw new Error(
+        `Missing node-pty native prebuild binary (.node) for ${targetPrebuild} under ${ptyPackageDir} (expected Node ${EXPECTED_NODE_MAJOR} LTS / NODE_MODULE_VERSION=${EXPECTED_NODE_MODULE_VERSION}).`,
+      );
+    }
+  }
+
+  return { nodeMajor, modulesVersion: abi, targetPrebuild };
+}
 
 /**
  * CI canary for the payload assertion.
@@ -71,6 +116,22 @@ async function plantPayloadCanary() {
   return true;
 }
 
+// NFT can follow a statically resolved homedir across Windows drives. Scope
+// the profile override to webpack and its children, never the packaged server.
+export function windowsBuildEnv(parent, home) {
+  const env = { ...parent };
+  const paths = {
+    HOME: home, USERPROFILE: home, PI_AGENT_HOME: home,
+    PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+    APPDATA: join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+  };
+  for (const key of Object.keys(env)) {
+    if (Object.hasOwn(paths, key.toUpperCase())) delete env[key];
+  }
+  return { ...env, ...paths };
+}
+
 async function runNextBuild() {
   const require = createRequire(import.meta.url);
   const nextBin = require.resolve("next/dist/bin/next", { paths: [rootDir] });
@@ -80,7 +141,8 @@ async function runNextBuild() {
   // The packaged server leaks its runtime config into spawned process trees
   // via __NEXT_PRIVATE_STANDALONE_CONFIG; JSON drops function values, so an
   // inherited build dies on `generateBuildId`. Always load config fresh.
-  const buildEnv = { ...process.env };
+  const home = process.platform === "win32" ? await mkdtemp(join(rootDir, ".desktop-home-")) : null;
+  const buildEnv = home ? windowsBuildEnv(process.env, home) : { ...process.env };
   delete buildEnv.__NEXT_PRIVATE_STANDALONE_CONFIG;
   delete buildEnv.__NEXT_PRIVATE_ORIGIN;
 
@@ -100,6 +162,8 @@ async function runNextBuild() {
       if (code === 0) resolve();
       else reject(new Error(`Next.js desktop build failed (${signal ?? `exit ${code}`}).`));
     });
+  }).finally(async () => {
+    if (home) await rm(home, { recursive: true, force: true });
   });
 }
 
@@ -127,6 +191,8 @@ async function clearTracedBuildOutput() {
   await remove(serverResourcesDir);
   await remove(serverHelperDir);
   await remove(nodeResourcesDir);
+  await clearDirectoryKeepingGitkeep(binResourcesDir);
+  removed.push(relative(rootDir, binResourcesDir));
 
   const profiles = new Set(["debug", "release"]);
   const removeProfileOutput = async (dir) => {
@@ -195,6 +261,16 @@ async function assembleServer() {
       force: true,
     });
     await copyFile(join(packageSource, "package.json"), join(packageDestination, "package.json"));
+  }
+
+  // Run the SDK from pi's own bundle: a few hundred module files at startup
+  // instead of about two thousand, each one a virus-scanner check on Windows
+  // (#299). See scripts/sdk-bundle.mjs for what stays unbundled and why.
+  if (process.env.PI_DESKTOP_UNBUNDLED_SDK !== "1") {
+    const { removed } = switchSdkToBundle(
+      join(serverResourcesDir, "node_modules", "@earendil-works", "pi-coding-agent"),
+    );
+    console.log(`[prepare-desktop] pi-coding-agent runs from dist/bundle (${removed} unbundled files dropped)`);
   }
 
   // node-pty loads its native binding through a runtime-computed path
@@ -350,6 +426,7 @@ async function findNpmSource() {
 }
 
 async function bundleNodeRuntime() {
+  assertNodePtyAbiCompatible({ ptyPackageDir: join(rootDir, "node_modules", "node-pty") });
   const triple = desktopTargetTriple();
   await rm(serverHelperDir, { recursive: true, force: true });
   await rm(nodeResourcesDir, { recursive: true, force: true });
@@ -385,63 +462,211 @@ async function bundleNodeRuntime() {
   return { binaryPath, triple };
 }
 
-await clearTracedBuildOutput();
-await plantPayloadCanary();
-await runNextBuild();
-
-// The tracer is not trusted to have kept this checkout's configuration and
-// credentials out: drop the traced `.pi/` (the exclude list is inert on
-// Windows), then fail early if anything else got in.
-if (process.env.PAYLOAD_CANARY === "1") {
-  const traced = await findLocalConfigDirs(standaloneDir);
-  console.log(
-    traced.length > 0
-      ? `Payload canary: the tracer DID pull .pi/ into the standalone (${traced.join(", ")}) — the prune below is what keeps it out of the package`
-      : "Payload canary: the tracer no longer pulls .pi/ into the standalone (the assertion stays as belt-and-braces)",
-  );
+function isExistingFile(filePath) {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
 }
-const pruned = await pruneLocalConfig(standaloneDir);
-if (pruned.length > 0) {
-  console.log(`Dropped ${pruned.length} traced local-config director${pruned.length === 1 ? "y" : "ies"}: ${pruned.join(", ")}`);
+
+function driverExecutableName(platform) {
+  return platform === "win32" ? "cua-driver.exe" : "cua-driver";
 }
-await assertPayloadClean(standaloneDir, { label: ".next-desktop/standalone" });
 
-await assembleServer();
+function uiaHelperExecutableName(platform) {
+  return platform === "win32" ? "cua-driver-uia.exe" : "cua-driver-uia";
+}
 
-const deduped = await dedupeNestedPackages(serverResourcesDir);
-if (deduped > 0) console.log(`Removed ${deduped} redundant nested package cop${deduped === 1 ? "y" : "ies"}`);
+function findSiblingUiaHelper(driverExe, platform) {
+  const candidate = join(dirname(driverExe), uiaHelperExecutableName(platform));
+  return isExistingFile(candidate) ? candidate : null;
+}
 
-// #72 build gate: the app pins the whole @earendil-works scope to one version
-// line, so the staged tree must never contain a pi package nested under
-// another pi package. If one survives dedupe, shipping it breaks every
-// Windows user on the next overwrite install (Node's nearest-module
-// resolution loads the stale copy after the upgrade leaves it in place).
-const nestedPiScope = await findNestedPiScopePackages(join(serverResourcesDir, "node_modules"));
-if (nestedPiScope.length > 0) {
-  console.error(
-    `Staged node_modules contains @earendil-works packages nested under other @earendil-works packages:\n` +
-      nestedPiScope.map((dir) => `  ${relative(rootDir, dir)}`).join("\n"),
-  );
+/**
+ * Resolves `cua-driver` deterministically from explicit locations (never blind `PATH`):
+ * 1. `HONEY_CUA_DRIVER_PATH`
+ * 2. `../cua/libs/cua-driver/rust/target/{release,debug}/cua-driver[.exe]`
+ * 3. `%LOCALAPPDATA%\Programs\Cua\cua-driver\bin\cua-driver[.exe]` (Windows)
+ */
+export function resolveCuaDriverSource({
+  env = process.env,
+  platform = process.platform,
+  workspaceCuaRoot = resolve(rootDir, "..", "cua", "libs", "cua-driver"),
+  localInstallDir,
+} = {}) {
+  const driverName = driverExecutableName(platform);
+  const checked = [];
+
+  const envOverride = env?.[HONEY_CUA_DRIVER_PATH_ENV]?.trim();
+  if (envOverride) {
+    if (isExistingFile(envOverride)) {
+      return {
+        driverExe: envOverride,
+        uiaHelperExe: findSiblingUiaHelper(envOverride, platform),
+        source: "env_override",
+      };
+    }
+    throw new Error(
+      `${HONEY_CUA_DRIVER_PATH_ENV} points to missing cua-driver binary: ${envOverride}`,
+    );
+  }
+
+  if (workspaceCuaRoot) {
+    for (const [profile, source] of [
+      ["release", "workspace_release"],
+      ["debug", "workspace_debug"],
+    ]) {
+      const candidate = join(workspaceCuaRoot, "rust", "target", profile, driverName);
+      if (isExistingFile(candidate)) {
+        return {
+          driverExe: candidate,
+          uiaHelperExe: findSiblingUiaHelper(candidate, platform),
+          source,
+        };
+      }
+      checked.push(candidate);
+    }
+  }
+
+  const resolvedLocalInstallDir =
+    localInstallDir ??
+    (platform === "win32" && env?.LOCALAPPDATA?.trim()
+      ? join(env.LOCALAPPDATA.trim(), "Programs", "Cua", "cua-driver", "bin")
+      : null);
+  if (resolvedLocalInstallDir) {
+    const installed = join(resolvedLocalInstallDir, driverName);
+    if (isExistingFile(installed)) {
+      return {
+        driverExe: installed,
+        uiaHelperExe: findSiblingUiaHelper(installed, platform),
+        source: "installed_local_appdata",
+      };
+    }
+    checked.push(installed);
+  }
+
+  const searched = checked.length > 0 ? checked.join(", ") : "<no explicit sidecar roots configured>";
   throw new Error(
-    "Refusing to package: a nested @earendil-works copy would shadow the top-level one after overwrite installs (#72).",
+    `Missing cua-driver sidecar binary in explicit locations (PATH lookup forbidden): ${searched}`,
   );
 }
 
-// Fail here rather than inside makensis, which reports a bare "failed opening
-// file" and takes an entire signed release build down with it.
-const overlong = await findOverlongPaths();
-if (overlong.length > 0) {
-  console.error(
-    `${overlong.length} staged path(s) exceed Windows' 260-character limit:\n` +
-      overlong.map(({ length, path }) => `  ${length}  ${path}`).join("\n"),
-  );
-  throw new Error("Staged paths would break the Windows installer.");
+async function clearDirectoryKeepingGitkeep(dir) {
+  await mkdir(dir, { recursive: true });
+  let entries = [];
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name === ".gitkeep") continue;
+    await rm(join(dir, entry.name), { recursive: true, force: true });
+  }
 }
 
-const { binaryPath: nodeBinary, triple } = await bundleNodeRuntime();
+export async function bundleSidecarBinaries({
+  destDir = binResourcesDir,
+  ...resolveOptions
+} = {}) {
+  const resolution = resolveCuaDriverSource(resolveOptions);
+  await clearDirectoryKeepingGitkeep(destDir);
 
-// Last gate before `tauri build` runs: nothing in the staged payload may carry
-// this checkout's own configuration or credentials.
-await assertPayloadClean(join(rootDir, "src-tauri", "resources"), { label: "src-tauri/resources" });
-console.log(`Desktop server staged at ${serverResourcesDir}`);
-console.log(`Node runtime staged at ${nodeBinary} (${triple})`);
+  const driverPath = join(destDir, basename(resolution.driverExe));
+  await copyFile(resolution.driverExe, driverPath);
+  await chmod(driverPath, 0o755);
+
+  let uiaHelperPath = null;
+  if (resolution.uiaHelperExe) {
+    uiaHelperPath = join(destDir, basename(resolution.uiaHelperExe));
+    await copyFile(resolution.uiaHelperExe, uiaHelperPath);
+    await chmod(uiaHelperPath, 0o755);
+  }
+
+  return {
+    driverPath,
+    uiaHelperPath,
+    source: resolution.source,
+  };
+}
+
+export async function prepareDesktop() {
+  assertNodePtyAbiCompatible();
+  await clearTracedBuildOutput();
+  await plantPayloadCanary();
+  await runNextBuild();
+
+  // The tracer is not trusted to have kept this checkout's configuration and
+  // credentials out: drop the traced `.pi/` (the exclude list is inert on
+  // Windows), then fail early if anything else got in.
+  if (process.env.PAYLOAD_CANARY === "1") {
+    const traced = await findLocalConfigDirs(standaloneDir);
+    console.log(
+      traced.length > 0
+        ? `Payload canary: the tracer DID pull .pi/ into the standalone (${traced.join(", ")}) — the prune below is what keeps it out of the package`
+        : "Payload canary: the tracer no longer pulls .pi/ into the standalone (the assertion stays as belt-and-braces)",
+    );
+  }
+  const pruned = await pruneLocalConfig(standaloneDir);
+  if (pruned.length > 0) {
+    console.log(`Dropped ${pruned.length} traced local-config director${pruned.length === 1 ? "y" : "ies"}: ${pruned.join(", ")}`);
+  }
+  await assertPayloadClean(standaloneDir, { label: ".next-desktop/standalone" });
+
+  await assembleServer();
+
+  const deduped = await dedupeNestedPackages(serverResourcesDir);
+  if (deduped > 0) console.log(`Removed ${deduped} redundant nested package cop${deduped === 1 ? "y" : "ies"}`);
+
+  // #72 build gate: the app pins the whole @earendil-works scope to one version
+  // line, so the staged tree must never contain a pi package nested under
+  // another pi package. If one survives dedupe, shipping it breaks every
+  // Windows user on the next overwrite install (Node's nearest-module
+  // resolution loads the stale copy after the upgrade leaves it in place).
+  const nestedPiScope = await findNestedPiScopePackages(join(serverResourcesDir, "node_modules"));
+  if (nestedPiScope.length > 0) {
+    console.error(
+      `Staged node_modules contains @earendil-works packages nested under other @earendil-works packages:\n` +
+        nestedPiScope.map((dir) => `  ${relative(rootDir, dir)}`).join("\n"),
+    );
+    throw new Error(
+      "Refusing to package: a nested @earendil-works copy would shadow the top-level one after overwrite installs (#72).",
+    );
+  }
+
+  // Fail here rather than inside makensis, which reports a bare "failed opening
+  // file" and takes an entire signed release build down with it.
+  const overlong = await findOverlongPaths();
+  if (overlong.length > 0) {
+    console.error(
+      `${overlong.length} staged path(s) exceed Windows' 260-character limit:\n` +
+        overlong.map(({ length, path }) => `  ${length}  ${path}`).join("\n"),
+    );
+    throw new Error("Staged paths would break the Windows installer.");
+  }
+
+  const { binaryPath: nodeBinary, triple } = await bundleNodeRuntime();
+  const windows = process.platform === "win32";
+  if (windows) {
+    await clearDirectoryKeepingGitkeep(binResourcesDir);
+    await stageHoneyEngines(binResourcesDir);
+  }
+  const { driverPath: sidecarBinary, source: sidecarSource } = windows
+    ? { driverPath: join(binResourcesDir, "cua-driver.exe"), source: "pinned release" }
+    : await bundleSidecarBinaries();
+
+  // Last gate before `tauri build` runs: nothing in the staged payload may carry
+  // this checkout's own configuration or credentials.
+  await assertPayloadClean(join(rootDir, "src-tauri", "resources"), { label: "src-tauri/resources" });
+  console.log(`Desktop server staged at ${serverResourcesDir}`);
+  console.log(`Node runtime staged at ${nodeBinary} (${triple})`);
+  console.log(`CUA sidecar staged at ${sidecarBinary} (${sidecarSource})`);
+}
+
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  await prepareDesktop();
+}

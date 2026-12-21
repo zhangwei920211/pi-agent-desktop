@@ -11934,3 +11934,709 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .thinking-refusal-action:hover { background: var(--bg-hover); }
 .thinking-refusal-action:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
+/* Honey Desktop Automation Workspace (components/honey/*) */
+.honey-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+.honey-toggle-btn:hover { background: var(--bg-hover); }
+.honey-toggle-btn.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-panel));
+}
+.honey-toggle-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+
+.honey-region-picker {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-menu);
+  cursor: crosshair;
+  user-select: none;
+  background: rgb(0 0 0 / 16%);
+}
+.honey-region-picker[aria-busy="true"] { cursor: wait; }
+.honey-region-picker-hint {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 32px);
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-elevated);
+  color: var(--text);
+  font-size: var(--fs-small);
+  font-family: var(--font-mono);
+  pointer-events: none;
+  box-shadow: var(--shadow-popover);
+}
+.honey-region-picker-selection {
+  position: fixed;
+  border: 2px solid var(--warning);
+  /* Keep an edge visible on both light and dark desktop content. */
+  box-shadow: 0 0 0 1px var(--surface-elevated), 0 0 0 2px var(--text);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.honey-workspace-page {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+}
+.honey-workspace-surface {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.honey-snapshot-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: var(--r-lg, 12px);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg-panel));
+}
+.honey-snapshot-stage.is-empty {
+  padding: 20px 18px;
+}
+.honey-snapshot-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.honey-snapshot-hero-title {
+  font-size: 16px;
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+.honey-snapshot-hero-desc {
+  margin: 0;
+  font-size: var(--fs-sm, 13px);
+  color: var(--text-muted);
+}
+.honey-snapshot-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.honey-snapshot-win-title {
+  font-size: var(--fs-body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 420px;
+}
+.honey-snapshot-canvas-wrap {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 10px;
+  border-radius: var(--r-md, 8px);
+  border: var(--hairline) solid var(--border);
+  background: color-mix(in srgb, #000 18%, var(--bg));
+  overflow: auto;
+}
+.honey-snapshot-canvas {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  line-height: 0;
+  cursor: crosshair;
+  outline: none;
+}
+.honey-snapshot-img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+  object-fit: contain;
+  user-select: none;
+  border-radius: 4px;
+}
+.honey-crosshair {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 2;
+}
+.honey-crosshair::before,
+.honey-crosshair::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  background: var(--accent, #22c55e);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
+}
+.honey-crosshair::before {
+  width: 22px;
+  height: 2px;
+  transform: translate(-50%, -50%);
+}
+.honey-crosshair::after {
+  width: 2px;
+  height: 22px;
+  transform: translate(-50%, -50%);
+}
+.honey-crosshair-dot {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 2px solid #fff;
+  background: var(--accent, #22c55e);
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.75);
+}
+.honey-crosshair-tag {
+  position: absolute;
+  left: 12px;
+  top: -24px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #fff;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.honey-snapshot-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.honey-snapshot-type-input {
+  flex: 1 1 200px;
+  min-width: 160px;
+}
+
+.honey-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: var(--hairline) solid var(--border);
+  background: var(--bg-panel);
+}
+.honey-header-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+}
+.honey-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px;
+}
+.honey-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.honey-card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-semibold);
+}
+.honey-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.honey-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.honey-label {
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+  font-weight: var(--fw-medium);
+}
+.honey-input,
+.honey-textarea {
+  width: 100%;
+  padding: 6px 9px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--fs-caption);
+  font-family: inherit;
+}
+.honey-textarea {
+  min-height: 84px;
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+.honey-input:focus-visible,
+.honey-textarea:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.honey-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+.honey-btn:hover:not(:disabled) { background: var(--bg-hover); }
+.honey-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.honey-btn-primary {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+.honey-btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 28%, var(--bg));
+}
+.honey-btn.honey-btn-hero {
+  height: auto;
+  min-height: 40px;
+  padding: 10px 18px;
+  font-size: 14px;
+  font-weight: var(--fw-semibold);
+}
+.honey-btn-danger {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  color: var(--danger);
+}
+.honey-mode-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.honey-mode-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 11px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.honey-mode-tab:hover:not(:disabled) { background: var(--bg-hover); }
+.honey-mode-tab.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg-panel));
+}
+.honey-mode-tab:disabled { opacity: 0.5; cursor: not-allowed; }
+.honey-mode-tab-title {
+  font-size: var(--fs-small);
+  font-weight: var(--fw-semibold);
+}
+.honey-mode-tab-desc {
+  font-size: var(--fs-micro);
+  color: var(--text-muted);
+}
+.honey-software-results {
+  max-height: min(36vh, 360px);
+  overflow-y: auto;
+}
+.honey-candidate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.honey-candidate small {
+  display: block;
+}
+.honey-queue-task {
+  border-top: var(--hairline) solid var(--border);
+  padding-top: 10px;
+  overflow-wrap: anywhere;
+}
+.honey-software-results .honey-step-node {
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.honey-step-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.honey-step-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  cursor: pointer;
+  user-select: none;
+}
+.honey-step-node:hover { background: var(--bg-hover); }
+.honey-step-node.is-active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg));
+}
+.honey-step-node.is-done {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.honey-step-node.is-paused {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg));
+}
+.honey-step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: var(--hairline) solid var(--border);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+}
+.honey-step-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.honey-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: var(--hairline) solid var(--border);
+  border-radius: 999px;
+  font-size: var(--fs-micro);
+  color: var(--text-muted);
+}
+.honey-badge-accent {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+}
+.honey-badge-danger {
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
+  color: var(--danger);
+}
+.honey-banner {
+  padding: 8px 11px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+}
+.honey-banner.is-error {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+  background: color-mix(in srgb, var(--danger) 10%, var(--bg));
+  color: var(--text);
+}
+.honey-mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  word-break: break-all;
+}
+.honey-explosion-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1150;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: color-mix(in srgb, #000 50%, transparent);
+}
+.honey-explosion-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(620px, 100%);
+  max-height: min(86vh, 760px);
+  overflow-y: auto;
+  padding: 16px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  box-shadow: var(--shadow-popover);
+}
+.honey-capture-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.honey-capture-frame {
+  overflow: hidden;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+.honey-capture-img {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  background: var(--bg);
+}
+.honey-capture-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: var(--hairline) dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+}
+.honey-step-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.honey-btn-xs {
+  height: 22px;
+  padding: 0 7px;
+  font-size: var(--fs-micro);
+}
+.honey-settings-section {
+  gap: 12px;
+}
+.honey-adapter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.honey-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.honey-audit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.honey-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+.honey-stat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: var(--fs-caption);
+}
+.honey-doc-hit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  border: var(--hairline) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.honey-consent-grant {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.honey-stage {
+  min-inline-size: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.honey-stage code {
+  font: var(--fs-caption) var(--font-mono);
+  white-space: pre-wrap;
+}
+.honey-stage summary { cursor: pointer; }
+.honey-calibration-frame {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+.honey-calibration-frame .honey-capture-frame { border: none; }
+.honey-calibration-image { width: 100%; display: block; }
+.honey-calibration-frame .honey-region-picker {
+  position: absolute;
+  background: transparent;
+  touch-action: none;
+}
+.honey-calibration-frame .honey-region-picker-selection { position: absolute; }
+.honey-calibration-box {
+  position: absolute;
+  border: 1px dashed var(--accent);
+  color: var(--text);
+  text-shadow: 0 0 3px var(--bg);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+.honey-calibration-box[data-selected="true"] {
+  border: 2px solid var(--warning);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+}
+.honey-calibration-number { max-width: 6rem; }
+
+
+
+.honey-catalog-scroll {
+  max-height: 28rem;
+  overflow: auto;
+}
+.honey-catalog-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+}
+.honey-catalog-scroll :is(th, td) {
+  text-align: start;
+  vertical-align: top;
+  padding: 8px;
+  border-bottom: var(--hairline) solid var(--border);
+  overflow-wrap: anywhere;
+  min-width: 6rem;
+}
+.honey-catalog-scroll th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-panel);
+}
+.honey-catalog-form {
+  width: min(20rem, 55vw);
+  margin-top: 8px;
+}
+.honey-catalog-output {
+  overflow-wrap: anywhere;
+}
+
+/* Terminals (components/TerminalHost.tsx, TerminalDock.tsx): each lives in a
+   .terminal-host that moves between the .terminal-slot of the right panel and
+   the one of the dock below the chat. */
+.terminal-slot { flex: 1 1 0; min-height: 0; overflow: hidden; }
+.terminal-host { width: 100%; height: 100%; }
+.terminal-slot[hidden], .terminal-host[hidden], .terminal-dock[hidden] { display: none; }
+.center-content {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+/* The caps repeat lib/panel-layout.ts, for a column that shrinks without a
+   window resize. min-height wins, so a very short column keeps a usable dock. */
+.terminal-dock {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: var(--terminal-dock-height, 280px);
+  min-height: 140px;
+  max-height: calc(100% - 240px);
+  border-top: var(--hairline) solid var(--separator);
+  background: var(--surface);
+  overflow: hidden;
+}
+.terminal-dock-bar {
+  display: flex;
+  flex: 0 0 38px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+}
+.terminal-dock-bar > .file-workbench-icon-button { flex-shrink: 0; }
+/* In the dock the tab row carries the menu, so the shell needs no header row. */
+.terminal-panel.is-headerless { grid-template-rows: auto minmax(0, 1fr); }
+.terminal-menu-trigger[aria-expanded="true"] { background: var(--bg-hover); color: var(--text); }
+/* The shared side handle, laid on its side over the dock's top border. */
+.terminal-dock-resize-handle {
+  z-index: 3;
+  flex: 0 0 12px;
+  width: auto;
+  height: 12px;
+  margin: -6px 0;
+  cursor: row-resize;
+}
+.terminal-dock-resize-handle::after {
+  top: 6px;
+  right: 0;
+  bottom: auto;
+  left: 0;
+  width: auto;
+  height: 1px;
+}
+/* The file panel toggle follows: the first of the two does the pushing. */
+.terminal-toggle ~ .main-file-toggle { margin-left: 0; }

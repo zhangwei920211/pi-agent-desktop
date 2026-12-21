@@ -1,6 +1,7 @@
 import { stat } from "fs/promises";
-import { resolve } from "path";
+import { join, resolve } from "path";
 import { createAgentSessionServices, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { createAppModelRuntime } from "@/lib/app-model-runtime";
 import {
   isThinkingLevel,
   projectSettingsPath,
@@ -9,6 +10,7 @@ import {
   type DefaultPreferencesEdit,
 } from "@/lib/default-preferences";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
+import { getGlobalSettingsPath, readGlobalSettings } from "@/lib/global-settings-file";
 import { resolveVisibleModels } from "@/lib/model-scope";
 import { withDeferredProviderModels } from "@/lib/deferred-provider-models";
 import { invalidateModelsCache } from "@/lib/models-cache";
@@ -16,6 +18,24 @@ import { projectTrustReloadOptions } from "@/lib/project-trust";
 import { llamaCppExtension } from "@/lib/pi-sdk-internals";
 
 export const dynamic = "force-dynamic";
+
+// Honey needs the saved model, before the model catalog applies any fallback.
+export async function GET() {
+  // Only use the agent directory injected by the Honey desktop launchers.
+  const agentDir = process.env.PI_CODING_AGENT_DIR?.trim();
+  if (!agentDir) return Response.json({ defaultModel: null });
+  try {
+    const defaultModel = await readGlobalSettings(getGlobalSettingsPath(agentDir), (settings) => {
+      const { defaultProvider: provider, defaultModel: modelId } = settings;
+      return typeof provider === "string" && provider.trim() && typeof modelId === "string" && modelId.trim()
+        ? { provider, modelId }
+        : null;
+    });
+    return Response.json({ defaultModel });
+  } catch {
+    return Response.json({ defaultModel: null }, { status: 500 });
+  }
+}
 
 interface DefaultPreferencesRequest {
   cwd?: unknown;
@@ -79,6 +99,7 @@ export async function PUT(req: Request) {
     const services = await createAgentSessionServices({
       cwd,
       agentDir,
+      modelRuntime: await createAppModelRuntime({ authPath: join(agentDir, "auth.json"), modelsPath: join(agentDir, "models.json") }),
       resourceLoaderOptions: { extensionFactories: [llamaCppExtension] },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });

@@ -20,6 +20,16 @@ async function fixture(files) {
 
 const rulesOf = (result) => result.findings.map((finding) => `${finding.rule} ${finding.path}`).sort();
 
+test("modified Windows MCP SSH parser never inherits the pinned marker exception", async () => {
+  const path = "bin/windows-mcp/Lib/site-packages/cryptography/hazmat/primitives/serialization/ssh.py";
+  const root = await fixture({ [path]: "-----BEGIN OPENSSH PRIVATE KEY-----" });
+  try {
+    assert.deepEqual(rulesOf(await scanPayload(root)), ["private-key " + path]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a clean payload has no findings", async () => {
   const root = await fixture({
     "server/server.js": "console.log('hi')",

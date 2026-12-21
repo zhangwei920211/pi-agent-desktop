@@ -43,6 +43,7 @@ import { getProjectTrustStatus } from "./project-trust";
 import { createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
 import type { McpHost } from "./mcp-host";
 import { createSubagentMcpPolicyExtension, isReadOnlySelection, isWriteCapableTool } from "./mcp-read-only-policy";
+import { shareTask, taskTrace } from "./task-governance";
 import { readSessionToolSelection } from "./session-tool-selection";
 import { resolveShellTools } from "./powershell-settings";
 import { isBuiltInSubagentsEnabled, readSubagentSettings } from "./subagent-settings";
@@ -816,6 +817,7 @@ export function createSubagentController(
         ...(mcp?.mcpHost ? { mcpHost: mcp.mcpHost } : {}),
       });
 
+      shareTask(parent.inner, inner);
       const initialRun: SubagentRunInfo = {
         sessionId: inner.sessionId,
         sessionPath: inner.sessionFile ?? sessionManager.getSessionFile() ?? "",
@@ -848,6 +850,10 @@ export function createSubagentController(
         else if (stored.mcpWait) stored.mcpWait.abort();
         else void inner.abort();
       };
+      const parentLedger = taskTrace(parent.inner);
+      if (parentLedger) {
+        parentLedger.registerCancelHook(initialRun.sessionId, handleParentAbort);
+      }
       if (!runInBackground) {
         if (request.signal?.aborted) handleParentAbort();
         else request.signal?.addEventListener("abort", handleParentAbort, { once: true });
@@ -922,8 +928,11 @@ export function createSubagentController(
       };
       const execute = async (): Promise<SubagentRunInfo> => {
         try {
+          parentLedger?.acquireChildSlot(parentSessionId, initialRun.sessionId);
           return await runToResult();
         } finally {
+          parentLedger?.releaseChildSlot(initialRun.sessionId);
+          parentLedger?.unregisterCancelHook(initialRun.sessionId);
           if (dropSubagentRun(initialRun.sessionId, stored)) dependencies.invalidateSessionList();
         }
       };
@@ -947,7 +956,7 @@ export function createSubagentController(
       try {
         queued = getSubagentQueue().enqueue(
           parentSessionId,
-          readSubagentSettings().maxConcurrent,
+          Math.min(3, readSubagentSettings().maxConcurrent),
           execute,
           (state) => {
             if (state === "queued") {
@@ -1071,6 +1080,7 @@ export function createSubagentController(
       );
       try {
         if (!wrapper!.isAlive()) throw new Error(CLOSED_BEFORE_RUN);
+        shareTask(parent.inner, wrapper!.inner);
         await prepareChildMcp(wrapper, stored);
         await wrapper!.inner.prompt(request.task, { source: "rpc" });
         const continuation = wrapper!.waitForCompactionContinuation?.();
@@ -1128,7 +1138,7 @@ export function createSubagentController(
     };
     let queued: ReturnType<SubagentQueue<SubagentRunInfo>["enqueue"]>;
     try {
-      queued = getSubagentQueue().enqueue(parentSessionId, readSubagentSettings().maxConcurrent, execute, (state) => {
+      queued = getSubagentQueue().enqueue(parentSessionId, Math.min(3, readSubagentSettings().maxConcurrent), execute, (state) => {
         if (state === "queued") manager.appendCustomEntry(SUBAGENT_STATUS_TYPE, { version: 1, status: "queued" });
         stored.run = { ...stored.run, status: state };
         request.onUpdate?.(stored.run);

@@ -53,6 +53,7 @@ import { useChatAccess } from "@/hooks/useChatAccess";
 import { ChatShellPrompt } from "./ChatShellPrompt";
 import { lastTurnHitChatShellBlock } from "@/lib/chat-shell-block";
 import { assignMessageKeys, createMessageKeyTracker } from "@/lib/message-keys";
+import { visibleExtensionWidgets } from "@/lib/extension-widgets";
 
 interface Props {
   session: SessionInfo | null;
@@ -330,7 +331,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
 
   const {
     loading, error, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
-    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
+    agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, missingModelCredentials, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
     retryInfo, contextUsage, forkingEntryId, summarizationRetry, automation, handleSetAutomation,
     isCompacting, compactError, compactNotice, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
@@ -1220,6 +1221,12 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       modelNames={modelNames}
       modelList={modelList}
       modelError={modelError}
+      missingModelCredentials={missingModelCredentials}
+      onConfigureProvider={onOpenSettings
+        ? () => displayModelValue
+          ? openModelSettings(displayModelValue.provider, displayModelValue.modelId)
+          : onOpenSettings("models")
+        : onOpenModelsConfig}
       workspaceUnavailable={workspaceUnavailable}
       onRecheckWorkspace={onRecheckWorkspace}
       modelScopeWarnings={modelScopeWarnings}
@@ -1295,8 +1302,9 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     );
   }
 
-  const aboveEditorWidgets = extensionWidgets.filter((widget) => widget.placement !== "belowEditor");
-  const belowEditorWidgets = extensionWidgets.filter((widget) => widget.placement === "belowEditor");
+  const shownExtensionWidgets = visibleExtensionWidgets(extensionWidgets);
+  const aboveEditorWidgets = shownExtensionWidgets.filter((widget) => widget.placement !== "belowEditor");
+  const belowEditorWidgets = shownExtensionWidgets.filter((widget) => widget.placement === "belowEditor");
   const hasExtensionStatus = formatExtensionStatusLine(extensionStatuses).length > 0;
 
   return (
@@ -1497,6 +1505,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
                   <MessageView
                     key={`${keyPrefix}-view-${messageKey}`}
                     message={msg}
+                    toolsPending={agentRunning && idx > lastUserIdx}
                     toolResults={toolResultsMap}
                     modelNames={modelNames}
                     cwd={messageCwd}

@@ -43,6 +43,7 @@ export interface DebugWrapperIdle {
 }
 
 export interface DebugWrapperSnapshot {
+  taskTrace?: import("./task-governance").TraceSnapshot;
   sessionId: string;
   /** "closing" from the moment `shutdown()`/`destroy()` starts until it is disposed. */
   state: "alive" | "closing";

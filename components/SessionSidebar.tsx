@@ -60,6 +60,7 @@ import { ArchivedProjectsSection } from "./ArchivedProjectsSection";
 import { ScheduledSidebarRow } from "./scheduled/ScheduledSidebarRow";
 import { ArtifactsSidebarRow } from "./artifacts/ArtifactsSidebarRow";
 import { TasksSidebarRow } from "./tasks/TasksSidebarRow";
+import { HoneySidebarRow } from "./honey/HoneySidebarRow";
 import { isScheduledRunSession } from "@/hooks/useScheduledTasks";
 import { prefetchSessionData } from "@/lib/session-data-cache";
 import { isImeComposing } from "@/lib/ime";
@@ -124,6 +125,10 @@ interface Props {
   artifactsOpen?: boolean;
   onOpenTasks?: () => void;
   tasksOpen?: boolean;
+  /** Toggles the Honey desktop automation drawer; absent outside AppShell. */
+  onOpenHoney?: () => void;
+  honeyOpen?: boolean;
+  honeyDisabled?: boolean;
 }
 
 interface WorktreeState {
@@ -298,7 +303,7 @@ const NO_LEGACY_UI_FLAGS: LegacySessionUiFlags = {
   archivedProjectRoots: [],
 };
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false, onOpenHoney, honeyOpen = false, honeyDisabled = false }: Props) {
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const [chatWorkspaceCwd, setChatWorkspaceCwd] = useState<string | null>(null);
@@ -1218,10 +1223,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   // works when the prop value won't change — e.g. re-clicking the already
   // open session after manually switching worktrees.
   const handleSelectSessionFromList = useCallback((s: SessionInfo, entryId?: string, blockIndex?: number) => {
+    if (honeyDisabled) return;
     setAllSessions((current) => current.some((session) => session.id === s.id) ? current : [s, ...current]);
     if (s.cwd) setSelectedCwd(s.cwd);
     onSelectSession(s, false, entryId, blockIndex);
-  }, [onSelectSession]);
+  }, [honeyDisabled, onSelectSession]);
 
   const continueChatInProject = useCallback(async (chat: SessionInfo, cwd: string) => {
     setContinueChat(null);
@@ -1255,6 +1261,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
   }, [activateProject, handleSelectSessionFromList, loadSessions, projectRootFor, t]);
 
   const handleNewSession = useCallback((cwdOverride?: string, workspaceKindOverride?: SessionWorkspaceKind) => {
+    if (honeyDisabled) return;
     const cwd = cwdOverride ?? selectedCwd ?? chatWorkspaceCwd;
     if (!cwd) return;
     const workspaceKind = workspaceKindOverride ?? (isChatCwd(cwd) ? "chat" : "project");
@@ -1274,7 +1281,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
     onNewSession?.(tempId, cwd, workspaceKind);
-  }, [selectedCwd, chatWorkspaceCwd, archivedProjectRoots, onNewSession, projectRootFor, isChatCwd, t]);
+  }, [honeyDisabled, selectedCwd, chatWorkspaceCwd, archivedProjectRoots, onNewSession, projectRootFor, isChatCwd, t]);
 
   const handleAddProject = useCallback(async () => {
     if (!isTauriDesktop()) {
@@ -2058,9 +2065,11 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         <button
           className="sidebar-header-row sidebar-new-row"
           onClick={() => handleNewSession()}
-          disabled={!selectedCwd && !chatWorkspaceCwd}
+          disabled={honeyDisabled || (!selectedCwd && !chatWorkspaceCwd)}
           title={
-            selectedCwd
+            honeyDisabled
+              ? t("honey.mode.lockedBanner")
+              : selectedCwd
               ? `${selectedCwdIsChat
                 ? t("sidebar.newChatTitle")
                 : t("sidebar.newSessionTitle", { path: selectedCwd })} (⌘/Ctrl+N)`
@@ -2078,9 +2087,17 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
           {t("sidebar.newChat")}
         </button>
 
-        {onOpenTasks && <TasksSidebarRow active={tasksOpen} runningCount={runningSessionIds.size} onOpen={onOpenTasks} />}
-        {onOpenScheduled && <ScheduledSidebarRow active={scheduledOpen} onOpen={onOpenScheduled} />}
-        {onOpenArtifacts && <ArtifactsSidebarRow active={artifactsOpen} onOpen={onOpenArtifacts} />}
+        {onOpenHoney && <HoneySidebarRow active={honeyOpen} disabled={honeyDisabled} onOpen={onOpenHoney} />}
+        <div
+          inert={honeyDisabled || undefined}
+          aria-disabled={honeyDisabled || undefined}
+          title={honeyDisabled ? t("honey.mode.lockedBanner") : undefined}
+          style={{ display: "flex", flexDirection: "column" }}
+        >
+          {onOpenTasks && <TasksSidebarRow active={tasksOpen} runningCount={runningSessionIds.size} onOpen={onOpenTasks} />}
+          {onOpenScheduled && <ScheduledSidebarRow active={scheduledOpen} onOpen={onOpenScheduled} />}
+          {onOpenArtifacts && <ArtifactsSidebarRow active={artifactsOpen} onOpen={onOpenArtifacts} />}
+        </div>
       </div>
 {/* Session search — keeps the original sidebar search styling and
           narrows the project tree to matching titles / first messages. Enter is
@@ -2148,6 +2165,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         className="sidebar-project-tree"
         role="tree"
         aria-label={`${t("sidebar.chats")} / ${t("sidebar.projects")}`}
+        aria-disabled={honeyDisabled || undefined}
+        inert={honeyDisabled || undefined}
+        title={honeyDisabled ? t("honey.mode.lockedBanner") : undefined}
         onScroll={handleListScroll}
       >
         <div className={`sidebar-project-tree-header sidebar-chats-header${chatsMenuOpen ? " is-menu-open" : ""}`}>
@@ -2203,8 +2223,8 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
               type="button"
               className="sidebar-project-tree-add"
               onClick={() => handleNewSession(chatWorkspaceCwd ?? undefined, "chat")}
-              disabled={!chatWorkspaceCwd}
-              title={t("sidebar.newChatTitle")}
+              disabled={honeyDisabled || !chatWorkspaceCwd}
+              title={honeyDisabled ? t("honey.mode.lockedBanner") : t("sidebar.newChatTitle")}
               aria-label={t("sidebar.newChatTitle")}
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

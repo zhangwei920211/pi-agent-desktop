@@ -18,6 +18,8 @@ npm run desktop:dev
 
 这个命令会启动现有的 Next.js dev server，并用原生窗口打开。它不会生成 standalone 服务或修改日常开发使用的 `.next/`。
 
+如需手动编译连接 `http://127.0.0.1:30141` 的开发态 Rust 壳，请执行 `cargo build --manifest-path src-tauri/Cargo.toml --no-default-features`。由于 `src-tauri/Cargo.toml` 默认启用打包专用的 `custom-protocol` 特性，直接 `cargo build` 会尝试启动可能残留的 `src-tauri/target/debug/resources/server/desktop-server.cjs` 而误加载旧前端。
+
 ## 构建 App 与 DMG
 
 ```bash
